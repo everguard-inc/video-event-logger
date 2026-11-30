@@ -170,6 +170,20 @@ Endpoint URL and token are stored in the platform's local `QSettings` store and 
 
 Any HTTP `2xx` response is treated as success; its JSON `status` (`export_queued`, `export_pending`, `no_events`, `unrecognized`) and `message` are shown on the result screen. The server should return `409 Conflict` for a duplicate submission, preferably with a JSON response such as `{"detail": "Annotation already uploaded"}`. A practical duplicate fingerprint is the authenticated user plus `video_name` plus a canonical representation of the intervals; volatile runtime fields such as `last_playback_position_seconds` should be ignored so a retry is rejected while genuinely changed annotations can still be accepted. Other JSON error responses may use `detail`, `message`, or `error`; the application displays that text to the user. Generic HTML error pages are hidden and replaced with concise status-specific guidance, including an endpoint URL hint for `404`.
 
+## Code structure
+
+`MainWindow` builds the menus and status bar and owns `EventLoggingWorkspace` (the widgets) and `EventLoggingController`. The controller connects widget signals and keyboard shortcuts to five components in `video_event_logger/tasks/event_logging/`:
+
+| Component | Owns |
+| --- | --- |
+| `VideoSession` (`video_session.py`) | the current video and annotation document; opening, switching, importing, Recent, playlist steps |
+| `IntervalEditor` (`interval_editor.py`) | Start / End / Cancel, keep recording, undo (including undo of End), bounds and details edits, the event type for new intervals |
+| `PlaybackControls` (`playback_controls.py`) | speed, frame steps, rotation, slider scrubbing, preview, playing one interval |
+| `SaveCoordinator` (`save_coordinator.py`) | checkpoints of the working JSON, the save state, export and show-in-folder |
+| `SubmitFlow` (`submit_flow.py`) | the Submit review dialog, the upload request, server answers and the last result per video |
+
+Each component receives the controller as `host` and reaches shared objects (window, workspace, video player, services, the other components) through it, so its tests build it with a `Mock` host and no `MainWindow` (`tests/test_video_session.py`, `test_interval_editor.py`, `test_playback_controls.py`, `test_save_coordinator.py`, `test_submit_flow.py`). `DownloadQueue` (`services/download_queue.py`) owns background downloads independently of the Downloads window.
+
 ## Tests and local verification
 
 Run the unit test suite:
