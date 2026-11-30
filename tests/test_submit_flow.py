@@ -68,7 +68,7 @@ class SubmitFlowTest(unittest.TestCase):
             "Annotations saved and ready to upload.",
             update_runtime=False,
         )
-        flow.host.commit_event_type_for_export.assert_called_once_with()
+        flow.host.intervals.commit_event_type_for_export.assert_called_once_with()
         flow.window.set_api_upload_available.assert_called_once_with(False)
         reply.finished.connect.assert_called_once()
         dialog.show_sending.assert_called_once_with()

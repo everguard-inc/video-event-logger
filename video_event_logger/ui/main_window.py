@@ -132,7 +132,7 @@ class MainWindow(QMainWindow):
         self.edit_menu = self.menuBar().addMenu("&Edit")
         self.undo_interval_action = QAction("Undo Interval Edit", self)
         self.undo_interval_action.setShortcut(QKeySequence.StandardKey.Undo)
-        self.undo_interval_action.triggered.connect(self.controller.undo_interval_edit)
+        self.undo_interval_action.triggered.connect(self.controller.intervals.undo_interval_edit)
         self.edit_menu.addAction(self.undo_interval_action)
 
         self.view_menu = self.menuBar().addMenu("&View")

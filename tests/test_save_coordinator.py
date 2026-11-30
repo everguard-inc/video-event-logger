@@ -21,7 +21,7 @@ class SaveCoordinatorTest(unittest.TestCase):
         self.host = Mock()
         self.host.document = AnnotationDocument.empty("clip.mp4")
         self.host.project_service = ProjectService(AnnotationStore())
-        self.host.current_event_type.return_value = "event"
+        self.host.intervals.current_event_type.return_value = "event"
         self.host.video_player.get_time_seconds.return_value = 3.5
         self.host.video_player.get_duration_seconds.return_value = 60.0
         self.saves = SaveCoordinator(self.host)

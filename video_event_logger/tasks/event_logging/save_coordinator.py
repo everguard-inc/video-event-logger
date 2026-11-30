@@ -31,7 +31,7 @@ class SaveCoordinator:
             return
         host.project_service.update_runtime_state(
             document=host.document,
-            current_event_type=host.current_event_type(),
+            current_event_type=host.intervals.current_event_type(),
             current_position_seconds=host.video_player.get_time_seconds(),
             duration_seconds=host.video_player.get_duration_seconds(),
         )
@@ -102,7 +102,7 @@ class SaveCoordinator:
         if host.document is None:
             QMessageBox.warning(window, "No video", "Video is not loaded.")
             return
-        host.commit_event_type_for_export()
+        host.intervals.commit_event_type_for_export()
         errors = validate_document(host.document)
         if errors:
             QMessageBox.warning(window, "Validation failed", "\n".join(errors))

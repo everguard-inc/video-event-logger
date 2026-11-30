@@ -85,7 +85,7 @@ def run(mode):
                         controller.download_dialog.background_button.click()
                         controller.annotation_service.start_interval(1)
                         controller.annotation_service.end_interval(2, "event", "while downloading")
-                        controller._refresh_table()
+                        controller.refresh_table()
                         assert controller.saves.checkpoint("Background test")
                         controller.download_video()
                         controller.download_dialog.close()

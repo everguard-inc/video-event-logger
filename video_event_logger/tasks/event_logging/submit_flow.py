@@ -59,7 +59,7 @@ class SubmitFlow:
             )
             return
 
-        host.commit_event_type_for_export()
+        host.intervals.commit_event_type_for_export()
         errors = validate_document(host.document)
         if len(host.document.intervals) > MAX_INTERVALS_PER_UPLOAD:
             errors.append(

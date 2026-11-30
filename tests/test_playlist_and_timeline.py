@@ -60,7 +60,7 @@ class NewWorkflowTest(unittest.TestCase):
     def add_interval(self, start=10.0, end=20.0):
         self.controller.annotation_service.start_interval(start)
         self.controller.annotation_service.end_interval(end, "vehicle", "review")
-        self.controller._refresh_table()
+        self.controller.refresh_table()
 
     def prepare_work_clock(self):
         monitor = self.controller.work_time_monitor
@@ -192,7 +192,7 @@ class NewWorkflowTest(unittest.TestCase):
             self.controller.saves.export()
         self.assertTrue(output.exists())
         self.assertEqual(self.controller.last_annotation_path, working)
-        self.controller._edit_interval_bounds(0, 12, 22)
+        self.controller.intervals.edit_interval_bounds(0, 12, 22)
         self.assertEqual(json.loads(output.read_text())["intervals"][0]["start_time_seconds"], 10)
         self.assertEqual(json.loads(working.read_text())["intervals"][0]["start_time_seconds"], 12)
         self.assertNotIn(str(self.directory), output.read_text())
@@ -212,7 +212,7 @@ class NewWorkflowTest(unittest.TestCase):
             self.controller.open_annotations()
         self.assertEqual(self.window.workspace.intervals_panel.interval_table.rowCount(), 1)
         self.assertEqual(len(self.window.workspace.player_panel.annotation_timeline.track.intervals), 1)
-        self.controller._edit_interval_bounds(0, 12, 24)
+        self.controller.intervals.edit_interval_bounds(0, 12, 24)
         self.assertEqual(source.read_bytes(), original)
         self.assertFalse(source.with_suffix(".json.bak").exists())
 
@@ -229,29 +229,29 @@ class NewWorkflowTest(unittest.TestCase):
 
     def test_edge_edit_updates_table_autosave_and_undo(self):
         self.add_interval()
-        self.controller._edit_interval_bounds(0, 12.345, 24.678)
+        self.controller.intervals.edit_interval_bounds(0, 12.345, 24.678)
         interval = self.controller.document.intervals[0]
         self.assertEqual(interval.start_time_hhmmss, "00:00:12.345")
         self.assertEqual(self.window.workspace.intervals_panel.interval_table.item(0, 2).text(), "00:00:24.678")
         self.window.workspace.setFocus()
-        self.controller.undo_interval_edit()
+        self.controller.intervals.undo_interval_edit()
         self.assertEqual(self.controller.document.intervals[0].start_time_seconds, 10)
         self.assertEqual(json.loads(self.controller.last_annotation_path.read_text())["intervals"][0]["end_time_seconds"], 20)
 
     def press_end_at(self, seconds):
         self.controller.video_player.get_time_seconds.return_value = seconds
         self.window.workspace.setFocus()
-        self.controller.set_interval_end()
+        self.controller.intervals.set_interval_end()
 
     def test_undo_right_after_end_returns_to_recording_with_same_start(self):
         self.window.workspace.set_show_popup_after_interval(False)
         self.controller.video_player.get_time_seconds.return_value = 12.5
-        self.controller.set_interval_start()
+        self.controller.intervals.set_interval_start()
         self.press_end_at(14.0)
         self.assertEqual(len(self.controller.document.intervals), 1)
         self.assertFalse(self.controller.annotation_service.has_pending_interval())
 
-        self.controller.undo_interval_edit()
+        self.controller.intervals.undo_interval_edit()
 
         self.assertEqual(self.controller.document.intervals, [])
         self.assertEqual(self.controller.annotation_service.pending_start_seconds, 12.5)
@@ -264,23 +264,23 @@ class NewWorkflowTest(unittest.TestCase):
     def test_undo_after_a_later_edit_is_a_normal_undo(self):
         self.window.workspace.set_show_popup_after_interval(False)
         self.controller.video_player.get_time_seconds.return_value = 10.0
-        self.controller.set_interval_start()
+        self.controller.intervals.set_interval_start()
         self.press_end_at(20.0)
-        self.controller._edit_interval_bounds(0, 11.0, 20.0)
-        self.controller.undo_interval_edit()
+        self.controller.intervals.edit_interval_bounds(0, 11.0, 20.0)
+        self.controller.intervals.undo_interval_edit()
         self.assertEqual(self.controller.document.intervals[0].start_time_seconds, 10.0)
         self.assertFalse(self.controller.annotation_service.has_pending_interval())
 
     def test_popup_escape_keeps_recording_and_discard_drops_interval(self):
         self.window.workspace.set_show_popup_after_interval(True)
         self.controller.video_player.get_time_seconds.return_value = 5.0
-        self.controller.set_interval_start()
-        with patch("video_event_logger.tasks.event_logging.controller.IntervalDialog.exec",
+        self.controller.intervals.set_interval_start()
+        with patch("video_event_logger.tasks.event_logging.interval_editor.IntervalDialog.exec",
                    return_value=QDialog.DialogCode.Rejected):
             self.press_end_at(7.0)
         self.assertEqual(self.controller.annotation_service.pending_start_seconds, 5.0)
         self.assertEqual(self.controller.document.intervals, [])
-        with patch("video_event_logger.tasks.event_logging.controller.IntervalDialog.exec",
+        with patch("video_event_logger.tasks.event_logging.interval_editor.IntervalDialog.exec",
                    return_value=IntervalDialog.DISCARD):
             self.press_end_at(9.0)
         self.assertFalse(self.controller.annotation_service.has_pending_interval())
@@ -303,7 +303,7 @@ class NewWorkflowTest(unittest.TestCase):
 
     def test_details_panel_applies_exact_bounds_with_undo(self):
         self.add_interval()
-        self.controller._refresh_counts()
+        self.controller.refresh_counts()
         panel = self.window.workspace.intervals_panel
         panel.interval_table.selectRow(0)
         details = panel.details
@@ -317,18 +317,18 @@ class NewWorkflowTest(unittest.TestCase):
         saved = json.loads(self.controller.last_annotation_path.read_text())
         self.assertEqual(saved["intervals"][0]["end_time_seconds"], 21.25)
         self.window.workspace.setFocus()
-        self.controller.undo_interval_edit()
+        self.controller.intervals.undo_interval_edit()
         self.assertEqual(self.controller.document.intervals[0].start_time_seconds, 10)
         details.start_input.setValue(30)
         self.assertFalse(details.apply_button.isEnabled())
 
     def test_type_chips_switch_the_event_type_for_new_intervals(self):
         self.add_interval()
-        self.controller._refresh_counts()
+        self.controller.refresh_counts()
         chips = self.window.workspace.player_panel.type_chip_buttons
         vehicle = next(chip for chip in chips if "vehicle" in chip.text())
         vehicle.click()
-        self.assertEqual(self.controller.active_event_type, "vehicle")
+        self.assertEqual(self.controller.intervals.active_event_type, "vehicle")
         self.assertEqual(self.controller.document.current_event_type, "vehicle")
 
     def test_auto_next_is_opt_in_and_starts_next_video(self):
@@ -417,7 +417,7 @@ class NewWorkflowTest(unittest.TestCase):
         document.intervals = [Interval.create(1, 10, 20, "event", "")]
         source.write_text(json.dumps(document.to_dict()))
         self.controller._open_annotations_path(source)
-        self.controller._edit_interval_bounds(0, 12, 24)
+        self.controller.intervals.edit_interval_bounds(0, 12, 24)
         self.controller.open_recent(self.window.recent_files.items("video")[0])
         self.assertEqual(self.controller.document.intervals[0].start_time_seconds, 12)
         self.assertEqual(json.loads(source.read_text())["intervals"][0]["start_time_seconds"], 10)
@@ -698,7 +698,7 @@ class NewWorkflowTest(unittest.TestCase):
                 dialog.background_button.click()
                 self.assertIsNone(self.app.activeModalWidget())
                 self.add_interval(1, 5)
-                self.controller._edit_interval_bounds(0, 2, 6)
+                self.controller.intervals.edit_interval_bounds(0, 2, 6)
                 self.assertTrue(self.controller.saves.checkpoint("Saved while downloading"))
                 self.window.showMinimized()
                 QTest.qWait(10)

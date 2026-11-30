@@ -11,6 +11,7 @@ from video_event_logger.application.project_service import ProjectService
 from video_event_logger.models.annotation import AnnotationDocument
 from video_event_logger.services.annotation_store import AnnotationStore
 from video_event_logger.tasks.event_logging.controller import EventLoggingController
+from video_event_logger.tasks.event_logging.interval_editor import IntervalEditor
 from video_event_logger.tasks.event_logging.playback_controls import PlaybackControls
 from video_event_logger.tasks.event_logging.save_coordinator import SaveCoordinator
 
@@ -20,7 +21,8 @@ class EventLoggingControllerEndOfVideoTest(unittest.TestCase):
         controller = object.__new__(EventLoggingController)
         controller.saves = SaveCoordinator(controller)
         controller.playback = PlaybackControls(controller, None)
-        controller.is_completing_interval = False
+        controller.intervals = IntervalEditor(controller, None)
+        controller.intervals.is_completing_interval = False
         controller.annotation_service = Mock()
         controller.annotation_service.has_pending_interval.return_value = True
         controller.annotation_service.pending_start_seconds = start_seconds
@@ -28,45 +30,46 @@ class EventLoggingControllerEndOfVideoTest(unittest.TestCase):
         controller.video_player.get_duration_seconds.return_value = duration_seconds
         controller.video_player.is_ended.return_value = False
         controller.video_player.is_playing.return_value = False
-        controller._complete_pending_interval = Mock()
+        controller.intervals.complete_pending_interval = Mock()
         return controller
 
     def test_vlc_ended_state_uses_exact_video_duration_as_interval_end(self) -> None:
         controller = self.make_controller(duration_seconds=255.0)
         controller.video_player.is_ended.return_value = True
 
-        controller._finish_pending_interval_at_video_end(current_seconds=0.0)
+        controller.intervals.finish_pending_interval_at_video_end(current_seconds=0.0)
 
-        controller._complete_pending_interval.assert_called_once_with(255.0, automatic=True)
+        controller.intervals.complete_pending_interval.assert_called_once_with(255.0, automatic=True)
 
     def test_stopped_playback_at_end_uses_exact_video_duration(self) -> None:
         controller = self.make_controller(duration_seconds=255.0)
 
-        controller._finish_pending_interval_at_video_end(current_seconds=254.96)
+        controller.intervals.finish_pending_interval_at_video_end(current_seconds=254.96)
 
-        controller._complete_pending_interval.assert_called_once_with(255.0, automatic=True)
+        controller.intervals.complete_pending_interval.assert_called_once_with(255.0, automatic=True)
 
     def test_playback_near_end_does_not_finish_interval_early(self) -> None:
         controller = self.make_controller(duration_seconds=255.0)
         controller.video_player.is_playing.return_value = True
 
-        controller._finish_pending_interval_at_video_end(current_seconds=254.99)
+        controller.intervals.finish_pending_interval_at_video_end(current_seconds=254.99)
 
-        controller._complete_pending_interval.assert_not_called()
+        controller.intervals.complete_pending_interval.assert_not_called()
 
     def test_interval_cannot_auto_finish_when_start_equals_video_end(self) -> None:
         controller = self.make_controller(start_seconds=255.0, duration_seconds=255.0)
         controller.video_player.is_ended.return_value = True
 
-        controller._finish_pending_interval_at_video_end(current_seconds=255.0)
+        controller.intervals.finish_pending_interval_at_video_end(current_seconds=255.0)
 
-        controller._complete_pending_interval.assert_not_called()
+        controller.intervals.complete_pending_interval.assert_not_called()
 
     def test_automatic_completion_creates_interval_with_exact_video_end(self) -> None:
         controller = object.__new__(EventLoggingController)
         controller.saves = SaveCoordinator(controller)
         controller.playback = PlaybackControls(controller, None)
-        controller.is_completing_interval = False
+        controller.intervals = IntervalEditor(controller, None)
+        controller.intervals.is_completing_interval = False
         controller.annotation_service = AnnotationService()
         document = AnnotationDocument.empty("sample.mp4")
         controller.annotation_service.set_document(document)
@@ -74,12 +77,12 @@ class EventLoggingControllerEndOfVideoTest(unittest.TestCase):
         controller.workspace = Mock()
         controller.workspace.show_popup_after_interval.return_value = False
         controller.video_player = Mock()
-        controller.current_event_type = Mock(return_value="event")
-        controller._refresh_table = Mock()
-        controller._refresh_counts = Mock()
+        controller.intervals.current_event_type = Mock(return_value="event")
+        controller.refresh_table = Mock()
+        controller.refresh_counts = Mock()
         controller.saves.checkpoint = Mock()
 
-        controller._complete_pending_interval(255.0, automatic=True)
+        controller.intervals.complete_pending_interval(255.0, automatic=True)
 
         self.assertEqual(len(document.intervals), 1)
         self.assertEqual(document.intervals[0].start_time_seconds, 250.25)
@@ -100,23 +103,25 @@ class EventLoggingControllerPlaybackControlsTest(unittest.TestCase):
         controller = object.__new__(EventLoggingController)
         controller.saves = SaveCoordinator(controller)
         controller.playback = PlaybackControls(controller, None)
-        controller.active_event_type = "old"
+        controller.intervals = IntervalEditor(controller, None)
+        controller.intervals.active_event_type = "old"
         controller.workspace = Mock()
         controller.workspace.event_type_text.return_value = "new"
-        controller.event_type_apply_timer = Mock()
-        controller._set_event_type_lamp = Mock()
+        controller.intervals.event_type_apply_timer = Mock()
+        controller.intervals.set_event_type_lamp = Mock()
         controller.saves.set_state = Mock()
 
-        controller.mark_event_type_pending()
+        controller.intervals.mark_event_type_pending()
 
-        controller._set_event_type_lamp.assert_called_once_with("pending")
+        controller.intervals.set_event_type_lamp.assert_called_once_with("pending")
         controller.saves.set_state.assert_called_once_with("dirty")
-        controller.event_type_apply_timer.start.assert_called_once()
+        controller.intervals.event_type_apply_timer.start.assert_called_once()
 
     def test_failed_speed_change_restores_previous_active_button(self) -> None:
         controller = object.__new__(EventLoggingController)
         controller.saves = SaveCoordinator(controller)
         controller.playback = PlaybackControls(controller, None)
+        controller.intervals = IntervalEditor(controller, None)
         controller.playback.current_playback_speed = 2.0
         controller.video_player = Mock()
         controller.video_player.set_rate.return_value = False
@@ -132,6 +137,7 @@ class EventLoggingControllerPlaybackControlsTest(unittest.TestCase):
         controller = object.__new__(EventLoggingController)
         controller.saves = SaveCoordinator(controller)
         controller.playback = PlaybackControls(controller, None)
+        controller.intervals = IntervalEditor(controller, None)
         controller.playback.current_playback_speed = 4.0
         controller.playback.playback_interval_end_seconds = None
         controller.video_player = Mock()
@@ -164,6 +170,7 @@ class EventLoggingControllerPlaybackControlsTest(unittest.TestCase):
         controller = object.__new__(EventLoggingController)
         controller.saves = SaveCoordinator(controller)
         controller.playback = PlaybackControls(controller, None)
+        controller.intervals = IntervalEditor(controller, None)
         controller.window = Mock()
         controller.window.video_fullscreen_enabled = True
         controller.workspace = Mock()
@@ -178,6 +185,7 @@ class EventLoggingControllerPlaybackControlsTest(unittest.TestCase):
         controller = object.__new__(EventLoggingController)
         controller.saves = SaveCoordinator(controller)
         controller.playback = PlaybackControls(controller, None)
+        controller.intervals = IntervalEditor(controller, None)
         controller.window = Mock()
         controller.window.video_fullscreen_enabled = True
         controller.workspace = Mock()
@@ -200,6 +208,7 @@ class EventLoggingControllerPlaybackControlsTest(unittest.TestCase):
         controller = object.__new__(EventLoggingController)
         controller.saves = SaveCoordinator(controller)
         controller.playback = PlaybackControls(controller, None)
+        controller.intervals = IntervalEditor(controller, None)
         controller.document = AnnotationDocument.empty("sample.mp4")
         controller.current_video_path = Path("sample.mp4")
         controller.video_player = Mock()
@@ -232,6 +241,7 @@ class EventLoggingControllerPlaybackControlsTest(unittest.TestCase):
         controller = object.__new__(EventLoggingController)
         controller.saves = SaveCoordinator(controller)
         controller.playback = PlaybackControls(controller, None)
+        controller.intervals = IntervalEditor(controller, None)
         controller.workspace = Mock()
 
         controller.set_status_text("Interval added and saved.")
@@ -248,6 +258,7 @@ class EventLoggingControllerPlaybackControlsTest(unittest.TestCase):
         controller = object.__new__(EventLoggingController)
         controller.saves = SaveCoordinator(controller)
         controller.playback = PlaybackControls(controller, None)
+        controller.intervals = IntervalEditor(controller, None)
         controller.document = AnnotationDocument.empty("sample.mp4")
         controller.current_video_path = Path("sample.mp4")
         controller.annotation_service = AnnotationService()
@@ -258,7 +269,7 @@ class EventLoggingControllerPlaybackControlsTest(unittest.TestCase):
         controller.workspace.show_popup_after_interval.return_value = False
         controller.set_status_text = Mock()
 
-        controller.set_interval_start()
+        controller.intervals.set_interval_start()
 
         controller.workspace.set_pending_interval_start.assert_called_once_with(12.345)
         controller.workspace.show_fullscreen_notification.assert_not_called()
@@ -267,6 +278,7 @@ class EventLoggingControllerPlaybackControlsTest(unittest.TestCase):
         controller = object.__new__(EventLoggingController)
         controller.saves = SaveCoordinator(controller)
         controller.playback = PlaybackControls(controller, None)
+        controller.intervals = IntervalEditor(controller, None)
         controller.document = AnnotationDocument.empty("sample.mp4")
         controller.current_video_path = Path("sample.mp4")
         controller.annotation_service = AnnotationService()
@@ -277,7 +289,7 @@ class EventLoggingControllerPlaybackControlsTest(unittest.TestCase):
         controller.workspace.show_popup_after_interval.return_value = True
         controller.set_status_text = Mock()
 
-        controller.set_interval_start()
+        controller.intervals.set_interval_start()
 
         controller.workspace.set_pending_interval_start.assert_called_once_with(12.345)
         controller.workspace.show_fullscreen_notification.assert_not_called()
@@ -286,6 +298,7 @@ class EventLoggingControllerPlaybackControlsTest(unittest.TestCase):
         controller = object.__new__(EventLoggingController)
         controller.saves = SaveCoordinator(controller)
         controller.playback = PlaybackControls(controller, None)
+        controller.intervals = IntervalEditor(controller, None)
         controller.document = AnnotationDocument.empty("sample.mp4")
         controller.current_video_path = Path("sample.mp4")
         controller.annotation_service = AnnotationService()
@@ -296,7 +309,7 @@ class EventLoggingControllerPlaybackControlsTest(unittest.TestCase):
         controller.workspace = Mock()
         controller.set_status_text = Mock()
 
-        controller.set_interval_start()
+        controller.intervals.set_interval_start()
 
         self.assertEqual(controller.annotation_service.pending_start_seconds, 12.345)
         controller.video_player.get_time_seconds.assert_not_called()
@@ -311,6 +324,7 @@ class EventLoggingControllerCheckpointTest(unittest.TestCase):
         controller = object.__new__(EventLoggingController)
         controller.saves = SaveCoordinator(controller)
         controller.playback = PlaybackControls(controller, None)
+        controller.intervals = IntervalEditor(controller, None)
         controller.document = AnnotationDocument.empty("sample.mp4")
         annotation_service = AnnotationService()
         annotation_service.set_document(controller.document)
@@ -321,7 +335,7 @@ class EventLoggingControllerCheckpointTest(unittest.TestCase):
         controller.video_player = Mock()
         controller.video_player.get_time_seconds.return_value = 2.5
         controller.video_player.get_duration_seconds.return_value = 10.0
-        controller.active_event_type = "event"
+        controller.intervals.active_event_type = "event"
         controller.workspace = Mock()
         controller.window = Mock()
         controller.last_annotation_path = None
@@ -386,6 +400,7 @@ class EventLoggingControllerCheckpointTest(unittest.TestCase):
         controller = object.__new__(EventLoggingController)
         controller.saves = SaveCoordinator(controller)
         controller.playback = PlaybackControls(controller, None)
+        controller.intervals = IntervalEditor(controller, None)
         controller.window = Mock()
         controller.workspace = Mock()
         controller.video_player = Mock()
@@ -401,8 +416,8 @@ class EventLoggingControllerCheckpointTest(unittest.TestCase):
         controller.saves.refresh_duration_metadata = Mock()
         controller._refresh_ui_from_document = Mock()
         controller.playback.prepare_video_preview = Mock()
-        controller._clear_event_type_focus = Mock()
-        controller.event_type_apply_timer = Mock()
+        controller.intervals.clear_event_type_focus = Mock()
+        controller.intervals.event_type_apply_timer = Mock()
         controller.playback.scrub_seek_timer = Mock()
 
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -475,6 +490,7 @@ class VideoPreviewPreparationTest(unittest.TestCase):
         controller = object.__new__(EventLoggingController)
         controller.saves = SaveCoordinator(controller)
         controller.playback = PlaybackControls(controller, None)
+        controller.intervals = IntervalEditor(controller, None)
         controller.video_player = Mock()
 
         controller.playback.prepare_video_preview(0.0)
@@ -493,6 +509,7 @@ class VideoPreviewPreparationTest(unittest.TestCase):
         controller = object.__new__(EventLoggingController)
         controller.saves = SaveCoordinator(controller)
         controller.playback = PlaybackControls(controller, None)
+        controller.intervals = IntervalEditor(controller, None)
         controller.video_player = Mock()
 
         controller.playback.prepare_video_preview(12.5)
@@ -512,6 +529,7 @@ class PlaylistPreviewRaceTest(unittest.TestCase):
         controller = object.__new__(EventLoggingController)
         controller.saves = SaveCoordinator(controller)
         controller.playback = PlaybackControls(controller, None)
+        controller.intervals = IntervalEditor(controller, None)
         controller.video_player = Mock()
         controller.playback.prepare_video_preview(12.5)
         callbacks = [call.args[1] for call in single_shot.call_args_list]
