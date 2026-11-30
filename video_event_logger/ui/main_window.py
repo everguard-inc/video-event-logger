@@ -119,7 +119,7 @@ class MainWindow(QMainWindow):
             "Review and upload this video's annotations to the configured connection"
         )
         self.upload_annotations_action.triggered.connect(
-            self.controller.upload_annotations
+            self.controller.submit.start
         )
         self.file_menu.addAction(self.upload_annotations_action)
 

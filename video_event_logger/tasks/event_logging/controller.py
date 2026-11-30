@@ -5,9 +5,9 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import QByteArray, Qt, QTimer
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
+from PySide6.QtNetwork import QNetworkAccessManager
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -27,25 +27,17 @@ from video_event_logger.domain.errors import (
     MissingIntervalStartError,
 )
 from video_event_logger.models.annotation import AnnotationDocument
-from video_event_logger.services.annotation_api import (
-    MAX_INTERVALS_PER_UPLOAD,
-    SAVED_LOCALLY,
-    UploadOutcome,
-    build_upload_request,
-    classify_upload_response,
-    validate_api_settings,
-)
 from video_event_logger.services.annotation_store import AnnotationStore, CorruptedAnnotationError
 from video_event_logger.services.path_utils import is_supported_video
 from video_event_logger.services.time_utils import seconds_to_hhmmss
 from video_event_logger.services.validation import validate_document
 from video_event_logger.tasks.event_logging.save_coordinator import SaveCoordinator
+from video_event_logger.tasks.event_logging.submit_flow import SubmitFlow
 from video_event_logger.tasks.event_logging.ui.help_dialog import AnnotatorHelpDialog
 from video_event_logger.tasks.event_logging.ui.workspace import EventLoggingWorkspace
 from video_event_logger.tasks.event_logging.ui.playlist_panel import AnnotationSourceDialog
 from video_event_logger.ui.fullscreen_hud import FullscreenHud
 from video_event_logger.ui.interval_dialog import IntervalDialog
-from video_event_logger.ui.submit_dialog import SubmitDialog
 from video_event_logger.ui.work_time_monitor import WorkTimeMonitor
 from video_event_logger.ui.video_download_dialog import VideoDownloadDialog, auto_playlist_enabled
 from video_event_logger.services.download_queue import DownloadQueue
@@ -73,10 +65,7 @@ class EventLoggingController:
         self.pending_scrub_seconds = None  # type: Optional[float]
         self._cancel_interval_playback()
         self.current_playback_speed = 1.0
-        self.api_network_manager = QNetworkAccessManager(window)
-        self.api_upload_reply = None  # type: Optional[QNetworkReply]
-        self.submit_dialog = None  # type: Optional[SubmitDialog]
-        self.upload_results = {}  # video path -> last UploadOutcome
+        self.submit = SubmitFlow(self, QNetworkAccessManager(window))
         self.shortcuts = []
         self.interval_undo = []
         self.end_undo_entry = None
@@ -155,7 +144,7 @@ class EventLoggingController:
         player_panel.set_end_button.clicked.connect(self.set_interval_end)
         player_panel.cancel_interval_button.clicked.connect(self.cancel_pending_interval)
         player_panel.event_type_chosen.connect(self.choose_event_type)
-        metadata_panel.submit_button.clicked.connect(self.upload_annotations)
+        metadata_panel.submit_button.clicked.connect(self.submit.start)
         metadata_panel.settings_button.clicked.connect(self.window.show_connection_settings)
         details = intervals_panel.details
         details.applied.connect(self._apply_interval_details)
@@ -191,8 +180,8 @@ class EventLoggingController:
         playlist.add_folder.connect(self.open_video_folder)
         playlist.open_annotations.connect(self.open_annotations)
         playlist.activated.connect(self._activate_playlist_row)
-        playlist.previous.connect(lambda: self._step_playlist(-1))
-        playlist.next_video.connect(lambda: self._step_playlist(1))
+        playlist.previous.connect(lambda: self.step_playlist(-1))
+        playlist.next_video.connect(lambda: self.step_playlist(1))
 
     def _connect_shortcuts(self) -> None:
         self._add_shortcut("Space", self._hotkey_toggle_play_pause)
@@ -470,7 +459,7 @@ class EventLoggingController:
             if not self._open_video_path(paths[row], autoplay=autoplay):
                 self.workspace.playlist_panel.set_current(self.current_video_path)
 
-    def _step_playlist(self, delta: int, autoplay=False) -> None:
+    def step_playlist(self, delta: int, autoplay=False) -> None:
         paths = self.workspace.playlist_panel.paths
         if self.current_video_path in paths:
             self._activate_playlist_row(paths.index(self.current_video_path) + delta, autoplay)
@@ -635,165 +624,6 @@ class EventLoggingController:
                 )
         finally:
             self.is_completing_interval = False
-
-    def upload_annotations(self) -> None:
-        if self.api_upload_reply is not None:
-            return
-        if self.document is None:
-            QMessageBox.warning(self.window, "No video", "Video is not loaded.")
-            return
-        if self.annotation_service.has_pending_interval():
-            QMessageBox.warning(
-                self.window,
-                "Interval active",
-                "Finish or cancel the active interval before uploading annotations.",
-            )
-            return
-
-        endpoint_url, token = self.window.api_connection_settings()
-        settings_error = validate_api_settings(endpoint_url, token)
-        if settings_error is not None:
-            QMessageBox.warning(
-                self.window,
-                "API settings required",
-                "%s\n\nOpen Connection → Settings… to configure uploads."
-                % settings_error,
-            )
-            return
-
-        self.commit_event_type_for_export()
-        errors = validate_document(self.document)
-        if len(self.document.intervals) > MAX_INTERVALS_PER_UPLOAD:
-            errors.append(
-                "The API accepts at most %d intervals per annotation file."
-                % MAX_INTERVALS_PER_UPLOAD
-            )
-        if errors:
-            QMessageBox.warning(
-                self.window,
-                "Upload validation failed",
-                "\n".join(errors),
-            )
-            return
-        if not self.saves.checkpoint(
-            "Annotations saved and ready to upload.",
-            update_runtime=False,
-        ):
-            return
-
-        dialog = SubmitDialog(
-            self.document.video_name,
-            list(self.document.intervals),
-            float(self.document.active_work_seconds or 0.0),
-            self._has_next_video(),
-            self.window,
-        )
-        dialog.submit_requested.connect(self._send_upload)
-        dialog.cancel_upload_requested.connect(self._abort_upload)
-        dialog.settings_requested.connect(self.window.show_connection_settings)
-        dialog.next_video_requested.connect(lambda: self._step_playlist(1))
-        dialog.finished.connect(lambda _result, current=dialog: self._submit_dialog_closed(current))
-        self.submit_dialog = dialog
-        dialog.open()
-
-    def _has_next_video(self) -> bool:
-        paths = self.workspace.playlist_panel.paths
-        return self.current_video_path in paths and paths.index(self.current_video_path) + 1 < len(paths)
-
-    def _submit_dialog_closed(self, dialog) -> None:  # type: ignore[no-untyped-def]
-        if getattr(self, "submit_dialog", None) is dialog:
-            self.submit_dialog = None
-        dialog.deleteLater()
-
-    def _abort_upload(self) -> None:
-        if self.api_upload_reply is not None:
-            self.api_upload_reply.abort()
-
-    def _send_upload(self) -> None:
-        if self.api_upload_reply is not None:
-            return
-        endpoint_url, token = self.window.api_connection_settings()
-        settings_error = validate_api_settings(endpoint_url, token)
-        annotation_path = self.last_annotation_path
-        payload = None
-        if settings_error is None and annotation_path is not None:
-            try:
-                payload = annotation_path.read_bytes()
-            except OSError:
-                payload = None
-        dialog = getattr(self, "submit_dialog", None)
-        if settings_error is not None or payload is None:
-            outcome = UploadOutcome(
-                "error",
-                "Connection settings needed" if settings_error else "Annotation file unavailable",
-                settings_error or "The annotation JSON could not be read. " + SAVED_LOCALLY,
-                "", "", "settings" if settings_error else "close",
-                "Annotation upload failed.",
-            )
-            self._show_upload_outcome(outcome)
-            return
-
-        request = build_upload_request(endpoint_url, token)
-        reply = self.api_network_manager.post(request, QByteArray(payload))
-        self.api_upload_reply = reply
-        self.window.set_api_upload_available(False)
-        self.set_status_text("Uploading annotations…")
-        reply.finished.connect(
-            lambda current_reply=reply: self._finish_api_upload(current_reply)
-        )
-        if dialog is not None:
-            dialog.show_sending()
-
-    def _finish_api_upload(self, reply: QNetworkReply) -> None:
-        if reply is not self.api_upload_reply:
-            reply.deleteLater()
-            return
-        self.api_upload_reply = None
-
-        status_value = reply.attribute(
-            QNetworkRequest.Attribute.HttpStatusCodeAttribute
-        )
-        try:
-            status_code = int(status_value) if status_value is not None else None
-        except (TypeError, ValueError):
-            status_code = None
-        response_body = bytes(reply.readAll())
-        network_error = reply.error()
-        network_error_text = reply.errorString().strip()
-        reply.deleteLater()
-
-        self.window.set_api_upload_available(self.saves.file_exists())
-        canceled = (
-            status_code is None
-            and network_error == QNetworkReply.NetworkError.OperationCanceledError
-        )
-        outcome = classify_upload_response(
-            status_code, response_body, network_error_text, canceled
-        )
-        if self.current_video_path is not None and outcome.tone != "canceled":
-            self.upload_results[self.current_video_path] = outcome
-            playlist = self.workspace.playlist_panel
-            if hasattr(playlist, "set_upload_state"):
-                playlist.set_upload_state(self.current_video_path, outcome)
-        self._show_upload_outcome(outcome)
-
-    def _show_upload_outcome(self, outcome: UploadOutcome) -> None:
-        self.set_status_text(outcome.status_text)
-        dialog = getattr(self, "submit_dialog", None)
-        if dialog is not None:
-            if outcome.tone == "canceled":
-                dialog.show_review()
-                return
-            dialog.show_result(outcome)
-            return
-        # No dialog (closed meanwhile): fall back to a plain message.
-        if outcome.tone == "canceled":
-            return
-        text = outcome.lead + ("\n\n" + outcome.message if outcome.message else "")
-        if outcome.tone == "error":
-            QMessageBox.warning(self.window, outcome.title, text)
-        else:
-            QMessageBox.information(self.window, outcome.title, text)
 
     def close_event(self, event) -> None:  # type: ignore[no-untyped-def]
         downloads = getattr(self, "download_queue", None)
@@ -1138,7 +968,7 @@ class EventLoggingController:
             self._finish_pending_interval_at_video_end(current)
         if interaction_idle and not self.is_completing_interval and self.video_player.is_ended() and not self.auto_advance_handled and self.workspace.playlist_panel.auto_next.isChecked():
             self.auto_advance_handled = True
-            self._step_playlist(1, autoplay=True)
+            self.step_playlist(1, autoplay=True)
             return
         if self.video_player.is_playing():
             self.auto_advance_handled = False
@@ -1282,7 +1112,8 @@ class EventLoggingController:
         work = document.active_work_seconds if document is not None else 0
         if work:
             subtitle.append("work %s" % seconds_to_hhmmss(float(work)).split(".")[0])
-        result = getattr(self, "upload_results", {}).get(current)
+        submit = getattr(self, "submit", None)
+        result = submit.results.get(current) if submit is not None else None
         if result is not None:
             subtitle.append(result.title)
         if subtitle and len(parts) > 1:
