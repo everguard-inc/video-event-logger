@@ -1,6 +1,5 @@
 import copy
 import json
-import time
 
 from pathlib import Path
 from typing import Optional
@@ -31,6 +30,7 @@ from video_event_logger.services.annotation_store import AnnotationStore, Corrup
 from video_event_logger.services.path_utils import is_supported_video
 from video_event_logger.services.time_utils import seconds_to_hhmmss
 from video_event_logger.services.validation import validate_document
+from video_event_logger.tasks.event_logging.playback_controls import PlaybackControls
 from video_event_logger.tasks.event_logging.save_coordinator import SaveCoordinator
 from video_event_logger.tasks.event_logging.submit_flow import SubmitFlow
 from video_event_logger.tasks.event_logging.ui.help_dialog import AnnotatorHelpDialog
@@ -62,25 +62,15 @@ class EventLoggingController:
         self.active_event_type = DEFAULT_EVENT_TYPE
         self.is_applying_event_type = False
         self.is_completing_interval = False
-        self.pending_scrub_seconds = None  # type: Optional[float]
-        self._cancel_interval_playback()
-        self.current_playback_speed = 1.0
+        self.playback = PlaybackControls(self, window)
         self.submit = SubmitFlow(self, QNetworkAccessManager(window))
         self.shortcuts = []
         self.interval_undo = []
         self.end_undo_entry = None
-        self.preview_generation = 0
         self.auto_advance_handled = False
         self.event_type_apply_timer = QTimer(window)
         self.event_type_apply_timer.setSingleShot(True)
         self.event_type_apply_timer.setInterval(2000)
-        self.scrub_seek_timer = QTimer(window)
-        self.scrub_seek_timer.setSingleShot(True)
-        self.scrub_seek_timer.setInterval(90)
-        self.scrub_seek_timer.timeout.connect(self._apply_pending_scrub_seek)
-        self.interval_start_timer = QTimer(window)
-        self.interval_start_timer.setInterval(25)
-        self.interval_start_timer.timeout.connect(self._try_start_interval_playback)
 
         self._connect_signals()
         self._connect_shortcuts()
@@ -120,26 +110,26 @@ class EventLoggingController:
         metadata_panel.event_type_input.textChanged.connect(self.mark_event_type_pending)
         self.event_type_apply_timer.timeout.connect(self.apply_event_type)
 
-        player_panel.timeline_slider.sliderPressed.connect(self._begin_slider_drag)
-        player_panel.timeline_slider.sliderReleased.connect(self._finish_slider_drag)
-        player_panel.timeline_slider.sliderMoved.connect(self._preview_slider_position)
+        player_panel.timeline_slider.sliderPressed.connect(self.playback.begin_slider_drag)
+        player_panel.timeline_slider.sliderReleased.connect(self.playback.finish_slider_drag)
+        player_panel.timeline_slider.sliderMoved.connect(self.playback.preview_slider_position)
         self.video_player.fullscreen_seek_previewed.connect(
-            self._preview_fullscreen_slider_position
+            self.playback.preview_fullscreen_slider_position
         )
         self.video_player.fullscreen_seek_requested.connect(
-            self._finish_fullscreen_slider_seek
+            self.playback.finish_fullscreen_slider_seek
         )
-        player_panel.play_pause_button.clicked.connect(self._toggle_play_pause)
+        player_panel.play_pause_button.clicked.connect(self.playback.toggle_play_pause)
         player_panel.seek_back_button.clicked.connect(lambda: self.video_player.seek_relative(-1.0))
         player_panel.seek_forward_button.clicked.connect(lambda: self.video_player.seek_relative(1.0))
         player_panel.seek_back_10_button.clicked.connect(lambda: self.video_player.seek_relative(-10.0))
         player_panel.seek_forward_10_button.clicked.connect(lambda: self.video_player.seek_relative(10.0))
-        player_panel.frame_back_button.clicked.connect(self._step_backward_frame)
-        player_panel.frame_forward_button.clicked.connect(self._step_forward_frame)
-        player_panel.speed_1_button.clicked.connect(lambda: self._set_speed(1.0))
-        player_panel.speed_2_button.clicked.connect(lambda: self._set_speed(2.0))
-        player_panel.speed_4_button.clicked.connect(lambda: self._set_speed(4.0))
-        player_panel.speed_8_button.clicked.connect(lambda: self._set_speed(8.0))
+        player_panel.frame_back_button.clicked.connect(self.playback.step_backward_frame)
+        player_panel.frame_forward_button.clicked.connect(self.playback.step_forward_frame)
+        player_panel.speed_1_button.clicked.connect(lambda: self.playback.set_speed(1.0))
+        player_panel.speed_2_button.clicked.connect(lambda: self.playback.set_speed(2.0))
+        player_panel.speed_4_button.clicked.connect(lambda: self.playback.set_speed(4.0))
+        player_panel.speed_8_button.clicked.connect(lambda: self.playback.set_speed(8.0))
         player_panel.set_start_button.clicked.connect(self.set_interval_start)
         player_panel.set_end_button.clicked.connect(self.set_interval_end)
         player_panel.cancel_interval_button.clicked.connect(self.cancel_pending_interval)
@@ -152,25 +142,25 @@ class EventLoggingController:
         details.frame_provider = self.video_player.get_frame_duration_seconds
         hud = getattr(self.video_player, "fullscreen_hud", None)
         if hud is not None:
-            hud.play_pause_requested.connect(self._toggle_play_pause)
+            hud.play_pause_requested.connect(self.playback.toggle_play_pause)
             hud.frame_step_requested.connect(
-                lambda step: self._step_forward_frame() if step > 0 else self._step_backward_frame()
+                lambda step: self.playback.step_forward_frame() if step > 0 else self.playback.step_backward_frame()
             )
-            hud.speed_requested.connect(self._set_speed)
+            hud.speed_requested.connect(self.playback.set_speed)
             hud.interval_start_requested.connect(self.set_interval_start)
             hud.interval_end_requested.connect(self.set_interval_end)
             hud.interval_cancel_requested.connect(self.cancel_pending_interval)
 
-        intervals_panel.play_requested.connect(self._play_interval_at_row)
+        intervals_panel.play_requested.connect(self.playback.play_interval_at_row)
         intervals_panel.edit_requested.connect(self._edit_interval_at_row)
         intervals_panel.delete_requested.connect(self._delete_interval_at_row)
-        intervals_panel.jump_requested.connect(self._jump_to_interval_start)
+        intervals_panel.jump_requested.connect(self.playback.jump_to_interval_start)
         timeline = player_panel.annotation_timeline
         timeline.track.bounds_changed.connect(self._edit_interval_bounds)
         timeline.track.selected.connect(intervals_panel.interval_table.selectRow)
-        timeline.track.seek_requested.connect(self._finish_fullscreen_slider_seek)
+        timeline.track.seek_requested.connect(self.playback.finish_fullscreen_slider_seek)
         timeline.track.edit_requested.connect(self._edit_interval_at_row)
-        timeline.track.play_requested.connect(self._play_interval_at_row)
+        timeline.track.play_requested.connect(self.playback.play_interval_at_row)
         timeline.track.delete_requested.connect(self._delete_interval_at_row)
         intervals_panel.interval_table.itemSelectionChanged.connect(
             lambda: timeline.select_row(intervals_panel.selected_row())
@@ -389,14 +379,14 @@ class EventLoggingController:
                 return False
         if self.current_video_path == video_path and self.document is not None:
             document.active_work_seconds = max(document.active_work_seconds, self.document.active_work_seconds)
-        self.preview_generation = getattr(self, "preview_generation", 0) + 1
+        self.playback.preview_generation = getattr(self, "preview_generation", 0) + 1
         if not self.video_player.load_video(video_path):
             QMessageBox.warning(self.window, "VLC unavailable", "Could not initialize VLC playback.\n%s" % self.video_player.last_error)
             return False
         self.event_type_apply_timer.stop()
-        self.scrub_seek_timer.stop()
-        self.pending_scrub_seconds = None
-        self._cancel_interval_playback()
+        self.playback.scrub_seek_timer.stop()
+        self.playback.pending_scrub_seconds = None
+        self.playback.cancel_interval_playback()
         self.interval_undo = []
         self.auto_advance_handled = False
         self.current_video_path = video_path
@@ -421,7 +411,7 @@ class EventLoggingController:
         if self.document.video_metadata.duration_seconds is not None and target >= self.document.video_metadata.duration_seconds:
             target = 0.0
         self.saves.checkpoint("Annotation JSON saved.", update_runtime=False)
-        self._prepare_video_preview(0.0 if autoplay else target, autoplay=autoplay)
+        self.playback.prepare_video_preview(0.0 if autoplay else target, autoplay=autoplay)
         self._clear_event_type_focus()
         self._record_recent("video", video_path)
         if annotation_path is not None:
@@ -429,7 +419,7 @@ class EventLoggingController:
         return True
 
     def open_annotations(self) -> None:
-        if not self._has_loaded_video():
+        if not self.has_loaded_video():
             return
         path, _ = QFileDialog.getOpenFileName(self.window, "Open Annotations", str(self.current_video_path.parent), "Annotations (*.json)")
         if not path:
@@ -447,7 +437,7 @@ class EventLoggingController:
         self.work_time_monitor.attach(document)
         self.annotation_service.set_document(document)
         self.interval_undo = []
-        self._cancel_interval_playback()
+        self.playback.cancel_interval_playback()
         self.saves.refresh_duration_metadata()
         self._refresh_ui_from_document()
         self.saves.checkpoint("Imported annotations saved to the working file.")
@@ -487,10 +477,10 @@ class EventLoggingController:
         self._refresh_counts()
 
     def _apply_interval_details(self, row: int, start: float, end: float, event_type: str, comment: str) -> None:
-        interval = self._interval_at_row(row)
+        interval = self.interval_at_row(row)
         if interval is None:
             return
-        self._cancel_interval_playback()
+        self.playback.cancel_interval_playback()
         previous = copy.deepcopy(self.document.intervals)
         try:
             self.annotation_service.update_interval_bounds(row, start, end)
@@ -528,7 +518,7 @@ class EventLoggingController:
             self.saves.restore_stable_state()
 
     def set_interval_start(self) -> None:
-        if not self._has_loaded_video():
+        if not self.has_loaded_video():
             return
         if self.annotation_service.has_pending_interval():
             self.set_status_text(
@@ -541,7 +531,7 @@ class EventLoggingController:
         self.set_status_text("Interval start set. Press End or D to finish.")
 
     def set_interval_end(self) -> None:
-        if not self._has_loaded_video():
+        if not self.has_loaded_video():
             return
         self._complete_pending_interval(self.video_player.get_time_seconds())
 
@@ -663,7 +653,7 @@ class EventLoggingController:
         self.saves.checkpoint("Interval deleted and annotations saved.")
 
     def _edit_interval_at_row(self, row: int) -> None:
-        interval = self._interval_at_row(row)
+        interval = self.interval_at_row(row)
         if interval is None:
             return
         dialog = IntervalDialog(
@@ -679,7 +669,7 @@ class EventLoggingController:
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         event_type, comment = dialog.values()
-        self._cancel_interval_playback()
+        self.playback.cancel_interval_playback()
         try:
             self._remember_interval_edit()
             start, end = dialog.time_values()
@@ -702,7 +692,7 @@ class EventLoggingController:
         self.end_undo_entry = None
 
     def _edit_interval_bounds(self, row: int, start: float, end: float) -> None:
-        if self._interval_at_row(row) is None:
+        if self.interval_at_row(row) is None:
             return
         previous = copy.deepcopy(self.document.intervals)
         try:
@@ -714,7 +704,7 @@ class EventLoggingController:
         self.interval_undo.append(previous)
         self.interval_undo = self.interval_undo[-50:]
         self.end_undo_entry = None
-        self._cancel_interval_playback()
+        self.playback.cancel_interval_playback()
         self._refresh_table()
         self.workspace.intervals_panel.interval_table.selectRow(row)
         self.saves.checkpoint("Interval boundaries saved.")
@@ -735,7 +725,7 @@ class EventLoggingController:
             self.document.intervals = snapshot
             self.annotation_service.start_interval(start_seconds)
             self.workspace.set_pending_interval_start(start_seconds)
-            self._cancel_interval_playback()
+            self.playback.cancel_interval_playback()
             self._refresh_table()
             self._refresh_counts()
             self.saves.checkpoint(
@@ -749,103 +739,20 @@ class EventLoggingController:
             )
             return
         self.document.intervals = snapshot
-        self._cancel_interval_playback()
+        self.playback.cancel_interval_playback()
         self._refresh_table()
         self._refresh_counts()
         self.saves.checkpoint("Interval change undone and saved.")
 
-    def _cancel_interval_playback(self) -> None:
-        pending = getattr(self, "pending_interval_playback", None)
-        if pending and pending["temporary_rate"]:
-            self.video_player.set_rate(self.current_playback_speed)
-        self.playback_interval_end_seconds = None
-        self.pending_interval_playback = None
-        timer = getattr(self, "interval_start_timer", None)
-        if timer is not None:
-            timer.stop()
-
-    def _play_interval_at_row(self, row: int) -> None:
-        interval = self._interval_at_row(row)
-        if interval is not None:
-            self._position_interval(interval.start_time_seconds, interval.end_time_seconds, row, play=True)
-
-    def _position_interval(self, start: float, end: float, row: int, play: bool) -> None:
-        self._cancel_interval_playback()
-        self.preview_generation = getattr(self, "preview_generation", 0) + 1
-        ended = self.video_player.is_ended()
-        self.pending_interval_playback = {
-            "document": self.document, "row": row, "start": start, "end": end,
-            "deadline": time.monotonic() + 2.0, "play": play,
-            "phase": "opening" if ended else "seeking", "temporary_rate": ended,
-        }
-        if ended:
-            # Ended inputs ignore seeks. Reopen at normal speed so even a short
-            # clip cannot reach EOF again before the input is ready to pause.
-            self.video_player.play()
-            self.video_player.set_rate(1.0)
-        else:
-            self.video_player.pause()
-            self.video_player.set_time_seconds(start)
-        self._try_start_interval_playback()
-        if self.pending_interval_playback is not None:
-            self.interval_start_timer.start()
-
-    def _try_start_interval_playback(self) -> None:
-        request = self.pending_interval_playback
-        if request is None:
-            self.interval_start_timer.stop()
-            return
-        if request["document"] is not self.document:
-            self._cancel_interval_playback()
-            return
-        if time.monotonic() >= request["deadline"]:
-            self.video_player.pause()
-            self._cancel_interval_playback()
-            self.set_status_text("Could not seek to the interval boundary. Try Play again.")
-            return
-        if request["phase"] == "opening":
-            if self.video_player.is_playing():
-                self.video_player.pause()
-                self.video_player.set_time_seconds(request["start"])
-                request["phase"] = "seeking"
-            return
-        # libVLC seeks asynchronously. Do not arm the end check against the
-        # previous playback position while the start seek is still pending.
-        actual = self.video_player.get_time_seconds()
-        span = request["end"] - request["start"]
-        tolerance = min(0.05, span / 2) if span > 0 else 0.05
-        if abs(actual - request["start"]) <= tolerance:
-            self.interval_start_timer.stop()
-            self.pending_interval_playback = None
-            if request["temporary_rate"]:
-                self.video_player.set_rate(self.current_playback_speed)
-            self._update_timeline(request["start"])
-            if request["play"]:
-                self.playback_interval_end_seconds = request["end"]
-                self.video_player.play()
-                self.workspace.set_playback_active(True)
-                self.set_status_text("playing interval %d" % (request["row"] + 1))
-            else:
-                self.workspace.set_playback_active(False)
-                self.set_status_text("interval playback finished")
-
-    def _jump_to_interval_start(self, row: int) -> None:
-        interval = self._interval_at_row(row)
-        if interval is None:
-            return
-        self._cancel_interval_playback()
-        self.video_player.set_time_seconds(interval.start_time_seconds)
-        self.set_status_text("jumped to interval %d start" % interval.interval_id)
-
-    def _interval_at_row(self, row: int):
+    def interval_at_row(self, row: int):
         if self.document is None or row < 0 or row >= len(self.document.intervals):
             return None
         return self.document.intervals[row]
 
     def _hotkey_toggle_play_pause(self) -> None:
-        if self._should_ignore_hotkey() or not self._has_loaded_video(silent=True):
+        if self._should_ignore_hotkey() or not self.has_loaded_video(silent=True):
             return
-        self._toggle_play_pause()
+        self.playback.toggle_play_pause()
 
     def _hotkey_set_interval_start(self) -> None:
         if self._should_ignore_hotkey():
@@ -866,26 +773,26 @@ class EventLoggingController:
         self._delete_interval_at_row(row)
 
     def _hotkey_seek_relative(self, seconds_delta: float) -> None:
-        if self._should_ignore_hotkey() or not self._has_loaded_video(silent=True):
+        if self._should_ignore_hotkey() or not self.has_loaded_video(silent=True):
             return
         self.workspace.notify_fullscreen_user_activity()
-        self._cancel_interval_playback()
+        self.playback.cancel_interval_playback()
         self.video_player.seek_relative(seconds_delta)
 
     def _hotkey_step_backward_frame(self) -> None:
-        if self._should_ignore_hotkey() or not self._has_loaded_video(silent=True):
+        if self._should_ignore_hotkey() or not self.has_loaded_video(silent=True):
             return
-        self._step_backward_frame()
+        self.playback.step_backward_frame()
 
     def _hotkey_step_forward_frame(self) -> None:
-        if self._should_ignore_hotkey() or not self._has_loaded_video(silent=True):
+        if self._should_ignore_hotkey() or not self.has_loaded_video(silent=True):
             return
-        self._step_forward_frame()
+        self.playback.step_forward_frame()
 
     def _hotkey_set_speed(self, speed: float) -> None:
-        if self._should_ignore_hotkey() or not self._has_loaded_video(silent=True):
+        if self._should_ignore_hotkey() or not self.has_loaded_video(silent=True):
             return
-        self._set_speed(speed)
+        self.playback.set_speed(speed)
 
     def _hotkey_toggle_events_bar(self) -> None:
         if self._should_ignore_hotkey() or not hasattr(self.window, "toggle_events_bar"):
@@ -956,12 +863,12 @@ class EventLoggingController:
         self.workspace.player_panel.set_recent_event_types(types[:4], active)
     def _update_playback_labels(self) -> None:
         current = self.video_player.get_time_seconds()
-        self._update_timeline(current)
-        self._stop_interval_playback_if_needed(current)
+        self.playback.update_timeline(current)
+        self.playback.stop_interval_playback_if_needed(current)
         interaction_idle = (
             QApplication.activePopupWidget() is None
             and QApplication.activeModalWidget() is None
-            and self.pending_interval_playback is None
+            and self.playback.pending_interval_playback is None
             and self.workspace.player_panel.annotation_timeline.track.drag is None
         )
         if interaction_idle:
@@ -972,73 +879,13 @@ class EventLoggingController:
             return
         if self.video_player.is_playing():
             self.auto_advance_handled = False
-        self._refresh_rotation_enabled()
+        self.playback.refresh_rotation_enabled()
         self.workspace.set_playback_active(self.video_player.is_playing())
         if self.document is not None:
             old_duration = self.document.video_metadata.duration_seconds
             self.saves.refresh_duration_metadata()
             if self.document.video_metadata.duration_seconds != old_duration:
-                self._update_timeline(current)
-
-    def _set_speed(self, speed: float) -> None:
-        self.workspace.notify_fullscreen_user_activity()
-        if not self.video_player.set_rate(speed):
-            self.set_status_text("Could not set speed x%s" % speed)
-            self.workspace.set_active_speed(self.current_playback_speed)
-        else:
-            self.current_playback_speed = speed
-            self.workspace.set_active_speed(speed)
-
-    def set_video_rotation(self, degrees: int) -> None:
-        if not self._has_loaded_video(silent=True):
-            return
-        if self.video_player.is_playing():
-            self.set_status_text("pause video before rotation")
-            self._refresh_rotation_enabled()
-            return
-        if self.video_player.set_rotation_degrees(degrees):
-            self.window.set_video_rotation_degrees(self.video_player.rotation_degrees)
-            self.set_status_text("rotation %ddeg" % self.video_player.rotation_degrees)
-        else:
-            self.window.set_video_rotation_degrees(self.video_player.rotation_degrees)
-            self.set_status_text("could not change video rotation")
-
-    def _step_backward_frame(self) -> None:
-        if not self._has_loaded_video(silent=True):
-            return
-        self.workspace.notify_fullscreen_user_activity()
-        self._cancel_interval_playback()
-        if self.video_player.step_backward_frame():
-            self.set_status_text("previous frame")
-            self._refresh_rotation_enabled()
-
-    def _step_forward_frame(self) -> None:
-        if not self._has_loaded_video(silent=True):
-            return
-        self.workspace.notify_fullscreen_user_activity()
-        self._cancel_interval_playback()
-        if self.video_player.step_forward_frame():
-            self.set_status_text("next frame")
-            self._refresh_rotation_enabled()
-
-    def _toggle_play_pause(self) -> None:
-        self._cancel_interval_playback()
-        self.workspace.notify_fullscreen_user_activity()
-        if self.video_player.is_playing():
-            self.video_player.pause()
-            self.workspace.set_playback_active(False)
-            self._cancel_interval_playback()
-            self._refresh_rotation_enabled()
-            return
-        self._apply_current_speed()
-        self.video_player.play()
-        self.workspace.set_playback_active(True)
-        self._refresh_rotation_enabled()
-        QTimer.singleShot(100, self._apply_current_speed)
-
-    def _apply_current_speed(self) -> None:
-        self.video_player.set_rate(self.current_playback_speed)
-        self.workspace.set_active_speed(self.current_playback_speed)
+                self.playback.update_timeline(current)
 
     def _set_video_loaded(self, loaded: bool) -> None:
         self.workspace.set_video_loaded(loaded)
@@ -1058,18 +905,11 @@ class EventLoggingController:
             )
         if not loaded:
             self.workspace.set_playback_active(False)
-            self.current_playback_speed = 1.0
+            self.playback.current_playback_speed = 1.0
             self.workspace.set_active_speed(1.0)
-        self._refresh_rotation_enabled()
+        self.playback.refresh_rotation_enabled()
 
-    def _refresh_rotation_enabled(self) -> None:
-        self.window.set_video_rotation_available(
-            self.document is not None
-            and self.current_video_path is not None
-            and not self.video_player.is_playing()
-        )
-
-    def _has_loaded_video(self, silent: bool = False) -> bool:
+    def has_loaded_video(self, silent: bool = False) -> bool:
         if self.document is None or self.current_video_path is None:
             if not silent:
                 QMessageBox.warning(self.window, "No video", "Video is not loaded.")
@@ -1150,57 +990,6 @@ class EventLoggingController:
             return "success", False
         return "info", False
 
-    def _begin_slider_drag(self) -> None:
-        self._cancel_interval_playback()
-        self.pending_scrub_seconds = None
-        self.workspace.begin_slider_drag()
-
-    def _finish_slider_drag(self) -> None:
-        self.pending_scrub_seconds = None
-        self.scrub_seek_timer.stop()
-        self.video_player.set_time_seconds(self.workspace.finish_slider_drag())
-
-    def _preview_slider_position(self, value: int) -> None:
-        self.workspace.preview_slider_position(value)
-        if self._has_loaded_video(silent=True):
-            self.pending_scrub_seconds = value / 1000.0
-            if not self.scrub_seek_timer.isActive():
-                self.scrub_seek_timer.start()
-
-    def _preview_fullscreen_slider_position(self, seconds: float) -> None:
-        if not self._has_loaded_video(silent=True):
-            return
-        self.pending_scrub_seconds = seconds
-        if not self.scrub_seek_timer.isActive():
-            self.scrub_seek_timer.start()
-
-    def _finish_fullscreen_slider_seek(self, seconds: float) -> None:
-        if not self._has_loaded_video(silent=True):
-            return
-        self.pending_scrub_seconds = None
-        self.scrub_seek_timer.stop()
-        self._cancel_interval_playback()
-        self.video_player.set_time_seconds(seconds)
-
-    def _update_timeline(self, current_seconds: float) -> None:
-        self.workspace.update_timeline(current_seconds, self.video_player.get_duration_seconds())
-
-    def _apply_pending_scrub_seek(self) -> None:
-        if self.pending_scrub_seconds is None or not self._has_loaded_video(silent=True):
-            return
-        seconds = self.pending_scrub_seconds
-        self.pending_scrub_seconds = None
-        self.video_player.set_time_seconds(seconds)
-
-    def _stop_interval_playback_if_needed(self, current_seconds: float) -> None:
-        if self.playback_interval_end_seconds is None:
-            return
-        ended = self.video_player.is_ended()
-        if current_seconds >= self.playback_interval_end_seconds or ended:
-            end_seconds = self.playback_interval_end_seconds
-            self._position_interval(end_seconds, end_seconds, -1, play=False)
-            self._update_timeline(end_seconds)
-
     def _finish_pending_interval_at_video_end(self, current_seconds: float) -> None:
         if self.is_completing_interval or not self.annotation_service.has_pending_interval():
             return
@@ -1216,15 +1005,4 @@ class EventLoggingController:
             reached_end = current_seconds >= max(0.0, duration_seconds - 0.05)
         if reached_end:
             self._complete_pending_interval(duration_seconds, automatic=True)
-
-    def _prepare_video_preview(self, position_seconds: float, autoplay=False) -> None:
-        self.preview_generation = getattr(self, "preview_generation", 0) + 1
-        generation = self.preview_generation
-        def still_current():
-            return generation == self.preview_generation
-        self.video_player.play()
-        if position_seconds > 0.001:
-            QTimer.singleShot(700, lambda: self.video_player.set_time_seconds(position_seconds) if still_current() else None)
-        if not autoplay:
-            QTimer.singleShot(950, lambda: self.video_player.pause() if still_current() else None)
 

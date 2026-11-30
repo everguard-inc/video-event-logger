@@ -41,7 +41,7 @@ class NewWorkflowTest(unittest.TestCase):
         self.addCleanup(self.dispose_window)
         self.controller = self.window.controller
         self.controller.timer.stop()
-        self.controller._prepare_video_preview = Mock()
+        self.controller.playback.prepare_video_preview = Mock()
         player = self.controller.video_player
         player.load_video = Mock(return_value=True)
         player.get_duration_seconds = Mock(return_value=100.0)
@@ -341,7 +341,7 @@ class NewWorkflowTest(unittest.TestCase):
         self.window.workspace.playlist_panel.auto_next.setChecked(True)
         self.controller._update_playback_labels()
         self.assertEqual(self.controller.current_video_path, second.resolve())
-        self.controller._prepare_video_preview.assert_called_with(0.0, autoplay=True)
+        self.controller.playback.prepare_video_preview.assert_called_with(0.0, autoplay=True)
 
     def test_auto_next_waits_for_modal_edit_or_active_drag(self):
         second = self.directory / "second.mp4"
@@ -795,55 +795,55 @@ class NewWorkflowTest(unittest.TestCase):
     def test_interval_playback_overshoot_seeks_exact_end_and_updates_both_bars(self):
         self.add_interval(10, 20)
         self.controller.video_player.get_time_seconds.return_value = 10.0
-        self.controller._play_interval_at_row(0)
+        self.controller.playback.play_interval_at_row(0)
         self.controller.video_player.set_time_seconds.reset_mock()
-        self.controller._stop_interval_playback_if_needed(21.75)
+        self.controller.playback.stop_interval_playback_if_needed(21.75)
         self.controller.video_player.set_time_seconds.assert_called_once_with(20)
         panel = self.window.workspace.player_panel
         self.assertEqual(panel.annotation_timeline.track.position, 20)
         self.assertEqual(panel.timeline_slider.value(), 20000)
-        self.assertIsNone(self.controller.playback_interval_end_seconds)
+        self.assertIsNone(self.controller.playback.playback_interval_end_seconds)
 
     def test_interval_replay_waits_for_start_seek_before_arming_end(self):
         self.add_interval(10, 20)
         player = self.controller.video_player
         player.play = Mock()
         player.get_time_seconds.return_value = 20.0
-        self.controller._play_interval_at_row(0)
-        self.controller._stop_interval_playback_if_needed(20)
+        self.controller.playback.play_interval_at_row(0)
+        self.controller.playback.stop_interval_playback_if_needed(20)
         player.play.assert_not_called()
-        self.assertIsNotNone(self.controller.pending_interval_playback)
+        self.assertIsNotNone(self.controller.playback.pending_interval_playback)
         player.get_time_seconds.return_value = 10.0
-        self.controller._try_start_interval_playback()
+        self.controller.playback.try_start_interval_playback()
         player.play.assert_called_once()
-        self.assertEqual(self.controller.playback_interval_end_seconds, 20)
+        self.assertEqual(self.controller.playback.playback_interval_end_seconds, 20)
 
     def test_user_seek_cancels_pending_interval_start(self):
         self.add_interval(10, 20)
         player = self.controller.video_player
         player.play = Mock()
         player.get_time_seconds.return_value = 0.0
-        self.controller._play_interval_at_row(0)
-        self.controller._finish_fullscreen_slider_seek(5)
-        self.controller._try_start_interval_playback()
+        self.controller.playback.play_interval_at_row(0)
+        self.controller.playback.finish_fullscreen_slider_seek(5)
+        self.controller.playback.try_start_interval_playback()
         player.play.assert_not_called()
-        self.assertIsNone(self.controller.pending_interval_playback)
-        self.assertFalse(self.controller.interval_start_timer.isActive())
+        self.assertIsNone(self.controller.playback.pending_interval_playback)
+        self.assertFalse(self.controller.playback.interval_start_timer.isActive())
 
     def test_vlc_ended_with_stale_time_restores_interval_end(self):
-        self.controller.playback_interval_end_seconds = 20
+        self.controller.playback.playback_interval_end_seconds = 20
         player = self.controller.video_player
         player.play = Mock()
         player.is_ended.return_value = True
-        self.controller._stop_interval_playback_if_needed(10)
+        self.controller.playback.stop_interval_playback_if_needed(10)
         player.play.assert_called_once()
         player.is_playing.return_value = True
-        self.controller._try_start_interval_playback()
+        self.controller.playback.try_start_interval_playback()
         player.get_time_seconds.return_value = 20
-        self.controller._try_start_interval_playback()
+        self.controller.playback.try_start_interval_playback()
         player.set_time_seconds.assert_called_with(20)
         self.assertEqual(self.window.workspace.player_panel.annotation_timeline.track.position, 20)
-        self.assertIsNone(self.controller.playback_interval_end_seconds)
+        self.assertIsNone(self.controller.playback.playback_interval_end_seconds)
 
     def test_endpoint_restore_does_not_auto_advance_playlist(self):
         second = self.directory / "next.mp4"
@@ -851,12 +851,12 @@ class NewWorkflowTest(unittest.TestCase):
         playlist = self.window.workspace.playlist_panel
         playlist.add_paths([second])
         playlist.auto_next.setChecked(True)
-        self.controller.playback_interval_end_seconds = 20
+        self.controller.playback.playback_interval_end_seconds = 20
         self.controller.video_player.is_ended.return_value = True
         self.controller.video_player.play = Mock()
         self.controller._update_playback_labels()
         self.assertEqual(self.controller.current_video_path, self.video.resolve())
-        self.assertIsNotNone(self.controller.pending_interval_playback)
+        self.assertIsNotNone(self.controller.playback.pending_interval_playback)
 
     def test_folder_only_adds_direct_supported_files(self):
         folder = self.directory / "batch"

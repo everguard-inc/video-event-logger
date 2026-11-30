@@ -180,7 +180,7 @@ class MainWindow(QMainWindow):
             action = QAction("%d°" % degrees, self)
             action.setCheckable(True)
             action.triggered.connect(
-                lambda checked=False, selected_degrees=degrees: self.controller.set_video_rotation(
+                lambda checked=False, selected_degrees=degrees: self.controller.playback.set_video_rotation(
                     selected_degrees
                 )
             )

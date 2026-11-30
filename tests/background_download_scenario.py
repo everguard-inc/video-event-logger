@@ -53,7 +53,7 @@ def run(mode):
                 patch("video_event_logger.ui.video_player.VideoPlayer._attach_video_surface"):
             window = MainWindow()
             controller = window.controller
-            controller._prepare_video_preview = Mock()
+            controller.playback.prepare_video_preview = Mock()
             player = controller.video_player
             if playback:
                 current = Path(playback)
