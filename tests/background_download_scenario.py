@@ -25,10 +25,12 @@ from video_event_logger.services.video_download import DownloadCancelled
 from test_video_download import FixtureServer
 
 
-def wait_for(predicate, timeout=15):
+def wait_for(predicate, timeout=45):  # CI runners are several times slower than a laptop
     deadline = time.monotonic() + timeout
     while not predicate() and time.monotonic() < deadline:
         QTest.qWait(10)
+        # qWait keeps the GIL while it pumps events; let the download threads run.
+        time.sleep(0.001)
     assert predicate(), "Timed out waiting for background download"
 
 
