@@ -1,5 +1,7 @@
 # Video Event Logger
 
+[![Tests](https://github.com/everguard-inc/video-event-logger/actions/workflows/tests.yml/badge.svg)](https://github.com/everguard-inc/video-event-logger/actions/workflows/tests.yml)
+
 Video Event Logger is a local desktop application for reviewing video files, logging event intervals, and exporting JSON annotations. The current application version is `0.3.10` and the annotation schema version is `1.0`.
 
 The application is built with PySide6 and uses VLC/libVLC through `python-vlc`. It currently accepts `.mp4` and `.mkv` files.
@@ -173,8 +175,10 @@ Any HTTP `2xx` response is treated as success; its JSON `status` (`export_queued
 Run the unit test suite:
 
 ```bash
-python -m unittest discover -s tests -v
+QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests -v
 ```
+
+GitHub Actions runs the same suite on every pull request and on pushes to `main` ([`.github/workflows/tests.yml`](.github/workflows/tests.yml)) on Ubuntu 24.04 and the current macOS runner (`macos-latest`) with Python 3.12. The CI runners have no libVLC, so the player stays unloaded there; real VLC playback is covered only by the manual release smoke test.
 
 Run a Python syntax/import compilation check:
 
