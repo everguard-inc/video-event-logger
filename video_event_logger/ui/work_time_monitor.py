@@ -84,5 +84,5 @@ class WorkTimeMonitor(QObject):
         if document is not None and now - self.last_saved >= 30:
             self.last_saved = now
             if document.active_work_seconds != self.saved_seconds:
-                if self.controller._save_checkpoint("Work time saved.", update_runtime=False, quiet=True):
+                if self.controller.saves.checkpoint("Work time saved.", update_runtime=False, quiet=True):
                     self.saved_seconds = document.active_work_seconds

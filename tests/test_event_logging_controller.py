@@ -11,11 +11,13 @@ from video_event_logger.application.project_service import ProjectService
 from video_event_logger.models.annotation import AnnotationDocument
 from video_event_logger.services.annotation_store import AnnotationStore
 from video_event_logger.tasks.event_logging.controller import EventLoggingController
+from video_event_logger.tasks.event_logging.save_coordinator import SaveCoordinator
 
 
 class EventLoggingControllerEndOfVideoTest(unittest.TestCase):
     def make_controller(self, start_seconds: float = 10.0, duration_seconds: float = 255.0):
         controller = object.__new__(EventLoggingController)
+        controller.saves = SaveCoordinator(controller)
         controller.is_completing_interval = False
         controller.annotation_service = Mock()
         controller.annotation_service.has_pending_interval.return_value = True
@@ -60,6 +62,7 @@ class EventLoggingControllerEndOfVideoTest(unittest.TestCase):
 
     def test_automatic_completion_creates_interval_with_exact_video_end(self) -> None:
         controller = object.__new__(EventLoggingController)
+        controller.saves = SaveCoordinator(controller)
         controller.is_completing_interval = False
         controller.annotation_service = AnnotationService()
         document = AnnotationDocument.empty("sample.mp4")
@@ -68,10 +71,10 @@ class EventLoggingControllerEndOfVideoTest(unittest.TestCase):
         controller.workspace = Mock()
         controller.workspace.show_popup_after_interval.return_value = False
         controller.video_player = Mock()
-        controller._current_event_type = Mock(return_value="event")
+        controller.current_event_type = Mock(return_value="event")
         controller._refresh_table = Mock()
         controller._refresh_counts = Mock()
-        controller._save_checkpoint = Mock()
+        controller.saves.checkpoint = Mock()
 
         controller._complete_pending_interval(255.0, automatic=True)
 
@@ -79,7 +82,7 @@ class EventLoggingControllerEndOfVideoTest(unittest.TestCase):
         self.assertEqual(document.intervals[0].start_time_seconds, 250.25)
         self.assertEqual(document.intervals[0].end_time_seconds, 255.0)
         controller.workspace.set_pending_interval_start.assert_called_once_with(None)
-        controller._save_checkpoint.assert_called_once_with(
+        controller.saves.checkpoint.assert_called_once_with(
             "Interval reached the end of the video and was saved."
         )
         controller.workspace.show_fullscreen_notification.assert_called_once_with(
@@ -92,26 +95,28 @@ class EventLoggingControllerEndOfVideoTest(unittest.TestCase):
 class EventLoggingControllerPlaybackControlsTest(unittest.TestCase):
     def test_pending_event_type_marks_annotation_as_unsaved(self) -> None:
         controller = object.__new__(EventLoggingController)
+        controller.saves = SaveCoordinator(controller)
         controller.active_event_type = "old"
         controller.workspace = Mock()
         controller.workspace.event_type_text.return_value = "new"
         controller.event_type_apply_timer = Mock()
         controller._set_event_type_lamp = Mock()
-        controller._set_save_state = Mock()
+        controller.saves.set_state = Mock()
 
         controller.mark_event_type_pending()
 
         controller._set_event_type_lamp.assert_called_once_with("pending")
-        controller._set_save_state.assert_called_once_with("dirty")
+        controller.saves.set_state.assert_called_once_with("dirty")
         controller.event_type_apply_timer.start.assert_called_once()
 
     def test_failed_speed_change_restores_previous_active_button(self) -> None:
         controller = object.__new__(EventLoggingController)
+        controller.saves = SaveCoordinator(controller)
         controller.current_playback_speed = 2.0
         controller.video_player = Mock()
         controller.video_player.set_rate.return_value = False
         controller.workspace = Mock()
-        controller._set_status_text = Mock()
+        controller.set_status_text = Mock()
 
         controller._set_speed(4.0)
 
@@ -120,6 +125,7 @@ class EventLoggingControllerPlaybackControlsTest(unittest.TestCase):
 
     def _make_play_pause_controller(self, playing: bool) -> EventLoggingController:
         controller = object.__new__(EventLoggingController)
+        controller.saves = SaveCoordinator(controller)
         controller.current_playback_speed = 4.0
         controller.playback_interval_end_seconds = None
         controller.video_player = Mock()
@@ -150,6 +156,7 @@ class EventLoggingControllerPlaybackControlsTest(unittest.TestCase):
 
     def test_escape_leaves_fullscreen_without_canceling_interval(self) -> None:
         controller = object.__new__(EventLoggingController)
+        controller.saves = SaveCoordinator(controller)
         controller.window = Mock()
         controller.window.video_fullscreen_enabled = True
         controller.workspace = Mock()
@@ -162,13 +169,14 @@ class EventLoggingControllerPlaybackControlsTest(unittest.TestCase):
 
     def test_cancel_replaces_active_badge_with_top_status(self) -> None:
         controller = object.__new__(EventLoggingController)
+        controller.saves = SaveCoordinator(controller)
         controller.window = Mock()
         controller.window.video_fullscreen_enabled = True
         controller.workspace = Mock()
         controller.annotation_service = Mock()
         controller.annotation_service.has_pending_interval.return_value = True
         controller.workspace = Mock()
-        controller._set_status_text = Mock()
+        controller.set_status_text = Mock()
 
         controller._hotkey_cancel_pending_interval()
 
@@ -182,6 +190,7 @@ class EventLoggingControllerPlaybackControlsTest(unittest.TestCase):
 
     def test_menu_rotation_updates_video_and_selected_menu_item(self) -> None:
         controller = object.__new__(EventLoggingController)
+        controller.saves = SaveCoordinator(controller)
         controller.document = AnnotationDocument.empty("sample.mp4")
         controller.current_video_path = Path("sample.mp4")
         controller.video_player = Mock()
@@ -189,7 +198,7 @@ class EventLoggingControllerPlaybackControlsTest(unittest.TestCase):
         controller.video_player.set_rotation_degrees.return_value = True
         controller.video_player.rotation_degrees = 90
         controller.window = Mock()
-        controller._set_status_text = Mock()
+        controller.set_status_text = Mock()
 
         controller.set_video_rotation(90)
 
@@ -212,12 +221,13 @@ class EventLoggingControllerPlaybackControlsTest(unittest.TestCase):
 
     def test_only_error_status_is_forwarded_automatically_to_fullscreen_hud(self) -> None:
         controller = object.__new__(EventLoggingController)
+        controller.saves = SaveCoordinator(controller)
         controller.workspace = Mock()
 
-        controller._set_status_text("Interval added and saved.")
+        controller.set_status_text("Interval added and saved.")
         controller.workspace.show_fullscreen_notification.assert_not_called()
 
-        controller._set_status_text("Annotation JSON save failed.")
+        controller.set_status_text("Annotation JSON save failed.")
         controller.workspace.show_fullscreen_notification.assert_called_once_with(
             "Annotation JSON save failed.",
             "error",
@@ -226,6 +236,7 @@ class EventLoggingControllerPlaybackControlsTest(unittest.TestCase):
 
     def test_popup_off_start_uses_only_persistent_active_badge(self) -> None:
         controller = object.__new__(EventLoggingController)
+        controller.saves = SaveCoordinator(controller)
         controller.document = AnnotationDocument.empty("sample.mp4")
         controller.current_video_path = Path("sample.mp4")
         controller.annotation_service = AnnotationService()
@@ -234,7 +245,7 @@ class EventLoggingControllerPlaybackControlsTest(unittest.TestCase):
         controller.video_player.get_time_seconds.return_value = 12.345
         controller.workspace = Mock()
         controller.workspace.show_popup_after_interval.return_value = False
-        controller._set_status_text = Mock()
+        controller.set_status_text = Mock()
 
         controller.set_interval_start()
 
@@ -243,6 +254,7 @@ class EventLoggingControllerPlaybackControlsTest(unittest.TestCase):
 
     def test_popup_on_start_keeps_persistent_active_interval_badge(self) -> None:
         controller = object.__new__(EventLoggingController)
+        controller.saves = SaveCoordinator(controller)
         controller.document = AnnotationDocument.empty("sample.mp4")
         controller.current_video_path = Path("sample.mp4")
         controller.annotation_service = AnnotationService()
@@ -251,7 +263,7 @@ class EventLoggingControllerPlaybackControlsTest(unittest.TestCase):
         controller.video_player.get_time_seconds.return_value = 12.345
         controller.workspace = Mock()
         controller.workspace.show_popup_after_interval.return_value = True
-        controller._set_status_text = Mock()
+        controller.set_status_text = Mock()
 
         controller.set_interval_start()
 
@@ -260,6 +272,7 @@ class EventLoggingControllerPlaybackControlsTest(unittest.TestCase):
 
     def test_repeated_start_does_not_replace_active_interval_timestamp(self) -> None:
         controller = object.__new__(EventLoggingController)
+        controller.saves = SaveCoordinator(controller)
         controller.document = AnnotationDocument.empty("sample.mp4")
         controller.current_video_path = Path("sample.mp4")
         controller.annotation_service = AnnotationService()
@@ -268,14 +281,14 @@ class EventLoggingControllerPlaybackControlsTest(unittest.TestCase):
         controller.video_player = Mock()
         controller.video_player.get_time_seconds.return_value = 50.0
         controller.workspace = Mock()
-        controller._set_status_text = Mock()
+        controller.set_status_text = Mock()
 
         controller.set_interval_start()
 
         self.assertEqual(controller.annotation_service.pending_start_seconds, 12.345)
         controller.video_player.get_time_seconds.assert_not_called()
         controller.workspace.set_pending_interval_start.assert_not_called()
-        controller._set_status_text.assert_called_once_with(
+        controller.set_status_text.assert_called_once_with(
             "Interval is already active. Press End or D to finish, or Q to cancel."
         )
 
@@ -283,6 +296,7 @@ class EventLoggingControllerPlaybackControlsTest(unittest.TestCase):
 class EventLoggingControllerCheckpointTest(unittest.TestCase):
     def make_controller(self) -> EventLoggingController:
         controller = object.__new__(EventLoggingController)
+        controller.saves = SaveCoordinator(controller)
         controller.document = AnnotationDocument.empty("sample.mp4")
         annotation_service = AnnotationService()
         annotation_service.set_document(controller.document)
@@ -310,7 +324,7 @@ class EventLoggingControllerCheckpointTest(unittest.TestCase):
                 "video_event_logger.services.path_utils.RESULTS_DIR",
                 data_directory / "results",
             ):
-                saved = controller._save_checkpoint("Annotations saved.")
+                saved = controller.saves.checkpoint("Annotations saved.")
                 result_path = controller.project_service.annotation_path_for_video_name(
                     "sample.mp4"
                 )
@@ -338,7 +352,7 @@ class EventLoggingControllerCheckpointTest(unittest.TestCase):
                 "video_event_logger.services.path_utils.LEGACY_AUTOSAVE_DIR",
                 data_directory / "autosave",
             ):
-                saved = controller._save_checkpoint("Empty annotations saved.")
+                saved = controller.saves.checkpoint("Empty annotations saved.")
                 result_path = controller.project_service.annotation_path_for_video_name(
                     "sample.mp4"
                 )
@@ -356,6 +370,7 @@ class EventLoggingControllerCheckpointTest(unittest.TestCase):
         file_dialog: Mock,
     ) -> None:
         controller = object.__new__(EventLoggingController)
+        controller.saves = SaveCoordinator(controller)
         controller.window = Mock()
         controller.workspace = Mock()
         controller.video_player = Mock()
@@ -368,7 +383,7 @@ class EventLoggingControllerCheckpointTest(unittest.TestCase):
         controller.document = None
         controller.last_annotation_path = None
         controller._set_video_loaded = Mock()
-        controller._refresh_duration_metadata = Mock()
+        controller.saves.refresh_duration_metadata = Mock()
         controller._refresh_ui_from_document = Mock()
         controller._prepare_video_preview = Mock()
         controller._clear_event_type_focus = Mock()
@@ -412,7 +427,7 @@ class EventLoggingControllerCheckpointTest(unittest.TestCase):
                 "video_event_logger.services.path_utils.RESULTS_DIR",
                 data_directory / "results",
             ):
-                controller._save_checkpoint("Loaded work synced.", update_runtime=False)
+                controller.saves.checkpoint("Loaded work synced.", update_runtime=False)
                 result_path = controller.project_service.annotation_path_for_video_name(
                     "sample.mp4"
                 )
@@ -426,7 +441,7 @@ class EventLoggingControllerCheckpointTest(unittest.TestCase):
         controller.project_service = Mock()
         controller.project_service.save.side_effect = OSError("disk error")
 
-        saved = controller._save_checkpoint("Annotations saved.")
+        saved = controller.saves.checkpoint("Annotations saved.")
 
         self.assertFalse(saved)
         self.assertEqual(
@@ -439,6 +454,7 @@ class EventLoggingControllerCheckpointTest(unittest.TestCase):
 class EventLoggingControllerApiUploadTest(unittest.TestCase):
     def make_controller(self, annotation_path: Path) -> EventLoggingController:
         controller = object.__new__(EventLoggingController)
+        controller.saves = SaveCoordinator(controller)
         controller.document = AnnotationDocument.empty("sample.mp4")
         controller.current_video_path = Path("sample.mp4")
         controller.last_annotation_path = annotation_path
@@ -459,10 +475,10 @@ class EventLoggingControllerApiUploadTest(unittest.TestCase):
         controller.annotation_service = Mock()
         controller.annotation_service.has_pending_interval.return_value = False
         controller._set_event_type_lamp = Mock()
-        controller._update_document_runtime_state = Mock()
-        controller._save_checkpoint = Mock(return_value=True)
-        controller._set_status_text = Mock()
-        controller._annotation_file_exists = Mock(return_value=True)
+        controller.saves.update_runtime_state = Mock()
+        controller.saves.checkpoint = Mock(return_value=True)
+        controller.set_status_text = Mock()
+        controller.saves.file_exists = Mock(return_value=True)
         return controller
 
     def finished_reply(self, status, body, error=None):  # type: ignore[no-untyped-def]
@@ -500,7 +516,7 @@ class EventLoggingControllerApiUploadTest(unittest.TestCase):
             b"TokenAuth secret-token",
         )
         self.assertEqual(bytes(posted_payload), payload)
-        controller._save_checkpoint.assert_called_once_with(
+        controller.saves.checkpoint.assert_called_once_with(
             "Annotations saved and ready to upload.",
             update_runtime=False,
         )
@@ -564,7 +580,7 @@ class EventLoggingControllerApiUploadTest(unittest.TestCase):
 
         controller.submit_dialog.show_review.assert_called_once_with()
         controller.submit_dialog.show_result.assert_not_called()
-        controller._set_status_text.assert_called_once_with("Annotation upload canceled.")
+        controller.set_status_text.assert_called_once_with("Annotation upload canceled.")
 
     @patch("video_event_logger.tasks.event_logging.controller.QMessageBox.warning")
     def test_html_404_uses_friendly_endpoint_message_without_dialog(self, warning: Mock) -> None:
@@ -592,6 +608,7 @@ class VideoPreviewPreparationTest(unittest.TestCase):
         single_shot: Mock,
     ) -> None:
         controller = object.__new__(EventLoggingController)
+        controller.saves = SaveCoordinator(controller)
         controller.video_player = Mock()
 
         controller._prepare_video_preview(0.0)
@@ -608,6 +625,7 @@ class VideoPreviewPreparationTest(unittest.TestCase):
         single_shot: Mock,
     ) -> None:
         controller = object.__new__(EventLoggingController)
+        controller.saves = SaveCoordinator(controller)
         controller.video_player = Mock()
 
         controller._prepare_video_preview(12.5)
@@ -625,6 +643,7 @@ class PlaylistPreviewRaceTest(unittest.TestCase):
     @patch("video_event_logger.tasks.event_logging.controller.QTimer.singleShot")
     def test_previous_video_callbacks_cannot_seek_or_pause_next_video(self, single_shot):
         controller = object.__new__(EventLoggingController)
+        controller.saves = SaveCoordinator(controller)
         controller.video_player = Mock()
         controller._prepare_video_preview(12.5)
         callbacks = [call.args[1] for call in single_shot.call_args_list]

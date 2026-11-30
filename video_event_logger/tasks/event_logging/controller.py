@@ -36,10 +36,10 @@ from video_event_logger.services.annotation_api import (
     validate_api_settings,
 )
 from video_event_logger.services.annotation_store import AnnotationStore, CorruptedAnnotationError
-from video_event_logger.services.file_manager import show_file_in_folder
 from video_event_logger.services.path_utils import is_supported_video
 from video_event_logger.services.time_utils import seconds_to_hhmmss
 from video_event_logger.services.validation import validate_document
+from video_event_logger.tasks.event_logging.save_coordinator import SaveCoordinator
 from video_event_logger.tasks.event_logging.ui.help_dialog import AnnotatorHelpDialog
 from video_event_logger.tasks.event_logging.ui.workspace import EventLoggingWorkspace
 from video_event_logger.tasks.event_logging.ui.playlist_panel import AnnotationSourceDialog
@@ -66,9 +66,7 @@ class EventLoggingController:
         self.download_queue.idle.connect(self._download_stopped)
         self.download_queue.changed.connect(self._update_download_status)
         self.document = None  # type: Optional[AnnotationDocument]
-        self.last_annotation_path = None  # type: Optional[Path]
-        self.save_state = "missing"
-        self.last_stable_save_state = "missing"
+        self.saves = SaveCoordinator(self)
         self.active_event_type = DEFAULT_EVENT_TYPE
         self.is_applying_event_type = False
         self.is_completing_interval = False
@@ -82,7 +80,6 @@ class EventLoggingController:
         self.shortcuts = []
         self.interval_undo = []
         self.end_undo_entry = None
-        self.export_paths = {}
         self.preview_generation = 0
         self.auto_advance_handled = False
         self.event_type_apply_timer = QTimer(window)
@@ -100,7 +97,7 @@ class EventLoggingController:
         self._connect_shortcuts()
         self._set_video_loaded(False)
         self._set_event_type_lamp("active")
-        self._set_save_state("missing")
+        self.saves.set_state("missing")
         if hasattr(self.window, "set_video_rotation_degrees"):
             self.window.set_video_rotation_degrees(self.video_player.rotation_degrees)
         if hasattr(self.window, "set_video_rotation_available"):
@@ -115,6 +112,14 @@ class EventLoggingController:
         self.timer.start()
         self.work_time_monitor = WorkTimeMonitor(self)
         QTimer.singleShot(0, self._clear_event_type_focus)
+
+    @property
+    def last_annotation_path(self) -> Optional[Path]:
+        return self.saves.last_annotation_path
+
+    @last_annotation_path.setter
+    def last_annotation_path(self, path: Optional[Path]) -> None:
+        self.saves.last_annotation_path = path
 
     def _connect_signals(self) -> None:
         metadata_panel = self.workspace.metadata_panel
@@ -237,14 +242,14 @@ class EventLoggingController:
 
     def _add_download_to_playlist(self, path) -> None:
         self.workspace.playlist_panel.add_paths([path])
-        self._set_status_text("Added to playlist: %s" % path.name)
+        self.set_status_text("Added to playlist: %s" % path.name)
 
     def _download_completed(self, path) -> None:
         if auto_playlist_enabled(self.window.settings):
             self.workspace.playlist_panel.add_paths([path])
-            self._set_status_text("Video ready and added to the playlist: %s" % path.name)
+            self.set_status_text("Video ready and added to the playlist: %s" % path.name)
             return
-        self._set_status_text("Video ready: %s. Open Downloads to open it or add it to the playlist." % path.name)
+        self.set_status_text("Video ready: %s. Open Downloads to open it or add it to the playlist." % path.name)
 
     def _update_download_status(self) -> None:
         if hasattr(self.window, "download_status_button"):
@@ -316,7 +321,7 @@ class EventLoggingController:
             return False
         self.event_type_apply_timer.stop()
         self.active_event_type = self.workspace.event_type_text().strip() or DEFAULT_EVENT_TYPE
-        return self._save_checkpoint("Current annotations saved.")
+        return self.saves.checkpoint("Current annotations saved.")
 
     def _read_import(self, path: Path, video_path: Path, duration=None):
         # Imported files are read without recovery renames or writes to their source.
@@ -350,7 +355,7 @@ class EventLoggingController:
     def _open_video_path(self, video_path: Path, annotation_path: Optional[Path] = None, autoplay=False) -> bool:
         video_path = video_path.resolve()
         if getattr(self, "download_queue", None) is not None and self.download_queue.reserves_path(video_path):
-            self._set_status_text("This file is being downloaded. Wait for the download to finish before opening it.")
+            self.set_status_text("This file is being downloaded. Wait for the download to finish before opening it.")
             return False
         if not video_path.is_file() or not is_supported_video(video_path):
             QMessageBox.warning(self.window, "Cannot open video", "Select an existing MP4 or MKV file.\n%s" % video_path)
@@ -421,12 +426,12 @@ class EventLoggingController:
         self.workspace.playlist_panel.set_current(video_path)
         self.workspace.playlist_panel.annotation_label.setText("Autosave in results folder\nUse Save Annotations to export.")
         self.workspace.playlist_panel.annotation_label.setToolTip(str(annotation_file))
-        self._refresh_duration_metadata()
+        self.saves.refresh_duration_metadata()
         self._refresh_ui_from_document()
         target = document.last_playback_position_seconds
         if self.document.video_metadata.duration_seconds is not None and target >= self.document.video_metadata.duration_seconds:
             target = 0.0
-        self._save_checkpoint("Annotation JSON saved.", update_runtime=False)
+        self.saves.checkpoint("Annotation JSON saved.", update_runtime=False)
         self._prepare_video_preview(0.0 if autoplay else target, autoplay=autoplay)
         self._clear_event_type_focus()
         self._record_recent("video", video_path)
@@ -454,9 +459,9 @@ class EventLoggingController:
         self.annotation_service.set_document(document)
         self.interval_undo = []
         self._cancel_interval_playback()
-        self._refresh_duration_metadata()
+        self.saves.refresh_duration_metadata()
         self._refresh_ui_from_document()
-        self._save_checkpoint("Imported annotations saved to the working file.")
+        self.saves.checkpoint("Imported annotations saved to the working file.")
         self._record_recent("annotations", path, self.current_video_path)
 
     def _activate_playlist_row(self, row: int, autoplay=False) -> None:
@@ -482,7 +487,7 @@ class EventLoggingController:
             QTimer.singleShot(0, self._clear_event_type_focus)
             if self.document is not None:
                 self.document.current_event_type = self.active_event_type
-                self._save_checkpoint("Event type saved.")
+                self.saves.checkpoint("Event type saved.")
                 self._refresh_recent_event_types()
         finally:
             self.is_applying_event_type = False
@@ -512,34 +517,39 @@ class EventLoggingController:
         self._refresh_table()
         self._refresh_counts()
         self.workspace.intervals_panel.interval_table.selectRow(row)
-        self._save_checkpoint("Interval #%d updated and saved. Ctrl+Z undoes it." % (row + 1))
+        self.saves.checkpoint("Interval #%d updated and saved. Ctrl+Z undoes it." % (row + 1))
+
+    def commit_event_type_for_export(self) -> None:
+        """Apply the typed event_type now and refresh runtime fields before a save or upload."""
+        self.event_type_apply_timer.stop()
+        self.active_event_type = self.workspace.event_type_text().strip() or DEFAULT_EVENT_TYPE
+        self.document.current_event_type = self.active_event_type
+        self._set_event_type_lamp("active")
+        self.saves.update_runtime_state()
 
     def mark_event_type_pending(self) -> None:
         typed_value = self.workspace.event_type_text().strip() or DEFAULT_EVENT_TYPE
         if typed_value != self.active_event_type:
             self._set_event_type_lamp("pending")
-            self._set_save_state("dirty")
+            self.saves.set_state("dirty")
             self.event_type_apply_timer.start()
         else:
             self._set_event_type_lamp("active")
             self.event_type_apply_timer.stop()
-            if getattr(self, "save_state", "missing") == "dirty":
-                self._set_save_state(
-                    getattr(self, "last_stable_save_state", "missing")
-                )
+            self.saves.restore_stable_state()
 
     def set_interval_start(self) -> None:
         if not self._has_loaded_video():
             return
         if self.annotation_service.has_pending_interval():
-            self._set_status_text(
+            self.set_status_text(
                 "Interval is already active. Press End or D to finish, or Q to cancel."
             )
             return
         start_seconds = self.video_player.get_time_seconds()
         self.annotation_service.start_interval(start_seconds)
         self.workspace.set_pending_interval_start(start_seconds)
-        self._set_status_text("Interval start set. Press End or D to finish.")
+        self.set_status_text("Interval start set. Press End or D to finish.")
 
     def set_interval_end(self) -> None:
         if not self._has_loaded_video():
@@ -548,7 +558,7 @@ class EventLoggingController:
 
     def _notify(self, text: str, level: str = "info") -> None:
         """Non-blocking feedback in both the status bar and the fullscreen HUD."""
-        self._set_status_text(text)
+        self.set_status_text(text)
         self.workspace.show_fullscreen_notification(text, level, False)
 
     def _complete_pending_interval(self, end_seconds: float, automatic: bool = False) -> None:
@@ -568,7 +578,7 @@ class EventLoggingController:
 
         self.is_completing_interval = True
         try:
-            event_type = self._current_event_type()
+            event_type = self.current_event_type()
             comment = ""
             popup_enabled = self.workspace.show_popup_after_interval()
             if popup_enabled:
@@ -610,11 +620,11 @@ class EventLoggingController:
             self._refresh_table()
             self._refresh_counts()
             if automatic:
-                saved = self._save_checkpoint(
+                saved = self.saves.checkpoint(
                     "Interval reached the end of the video and was saved."
                 )
             else:
-                saved = self._save_checkpoint(
+                saved = self.saves.checkpoint(
                     "Interval added and saved. Ended too early? Ctrl+Z keeps recording."
                 )
             if saved:
@@ -625,48 +635,6 @@ class EventLoggingController:
                 )
         finally:
             self.is_completing_interval = False
-
-    def validate_and_save(self) -> None:
-        if self.document is None:
-            QMessageBox.warning(self.window, "No video", "Video is not loaded.")
-            return
-        self.event_type_apply_timer.stop()
-        self.active_event_type = (
-            self.workspace.event_type_text().strip() or DEFAULT_EVENT_TYPE
-        )
-        self.document.current_event_type = self.active_event_type
-        self._set_event_type_lamp("active")
-        self._update_document_runtime_state()
-        errors = validate_document(self.document)
-        if errors:
-            QMessageBox.warning(self.window, "Validation failed", "\n".join(errors))
-            return
-        default_dir = str(self.current_video_path.parent) if self.current_video_path else ""
-        default_dir = str(self.window.settings.value("annotations/export_directory", default_dir) or default_dir)
-        destination, _ = QFileDialog.getSaveFileName(self.window, "Save Annotations", str(Path(default_dir) / (self.document.video_name + ".annotations.json")), "Annotations (*.json)")
-        if not destination:
-            return
-        path = Path(destination)
-        if not path.suffix:
-            path = path.with_suffix(".json")
-        if not self._save_checkpoint("Working annotations saved."):
-            return
-        try:
-            self.project_service.store.export(self.document, path)
-        except (OSError, ValueError) as exc:
-            QMessageBox.warning(self.window, "Export failed", str(exc))
-            return
-        self.window.settings.setValue("annotations/export_directory", str(path.parent))
-        self.export_paths[self.current_video_path] = path
-        self._set_status_text("Annotations exported to %s" % path)
-        self.workspace.playlist_panel.annotation_label.setText("Exported snapshot: %s\nUse Save Annotations again after editing." % path.name)
-        self.workspace.playlist_panel.annotation_label.setToolTip(str(path))
-
-    def show_annotation_file_in_folder(self) -> None:
-        path = getattr(self, "export_paths", {}).get(self.current_video_path) or self._annotation_path_for_ui()
-        if path is None:
-            return
-        show_file_in_folder(path)
 
     def upload_annotations(self) -> None:
         if self.api_upload_reply is not None:
@@ -693,13 +661,7 @@ class EventLoggingController:
             )
             return
 
-        self.event_type_apply_timer.stop()
-        self.active_event_type = (
-            self.workspace.event_type_text().strip() or DEFAULT_EVENT_TYPE
-        )
-        self.document.current_event_type = self.active_event_type
-        self._set_event_type_lamp("active")
-        self._update_document_runtime_state()
+        self.commit_event_type_for_export()
         errors = validate_document(self.document)
         if len(self.document.intervals) > MAX_INTERVALS_PER_UPLOAD:
             errors.append(
@@ -713,7 +675,7 @@ class EventLoggingController:
                 "\n".join(errors),
             )
             return
-        if not self._save_checkpoint(
+        if not self.saves.checkpoint(
             "Annotations saved and ready to upload.",
             update_runtime=False,
         ):
@@ -775,7 +737,7 @@ class EventLoggingController:
         reply = self.api_network_manager.post(request, QByteArray(payload))
         self.api_upload_reply = reply
         self.window.set_api_upload_available(False)
-        self._set_status_text("Uploading annotations…")
+        self.set_status_text("Uploading annotations…")
         reply.finished.connect(
             lambda current_reply=reply: self._finish_api_upload(current_reply)
         )
@@ -800,7 +762,7 @@ class EventLoggingController:
         network_error_text = reply.errorString().strip()
         reply.deleteLater()
 
-        self.window.set_api_upload_available(self._annotation_file_exists())
+        self.window.set_api_upload_available(self.saves.file_exists())
         canceled = (
             status_code is None
             and network_error == QNetworkReply.NetworkError.OperationCanceledError
@@ -816,7 +778,7 @@ class EventLoggingController:
         self._show_upload_outcome(outcome)
 
     def _show_upload_outcome(self, outcome: UploadOutcome) -> None:
-        self._set_status_text(outcome.status_text)
+        self.set_status_text(outcome.status_text)
         dialog = getattr(self, "submit_dialog", None)
         if dialog is not None:
             if outcome.tone == "canceled":
@@ -853,7 +815,7 @@ class EventLoggingController:
         if self.document is not None:
             self.event_type_apply_timer.stop()
             self.active_event_type = self.workspace.event_type_text().strip() or DEFAULT_EVENT_TYPE
-            if not self._save_checkpoint("Current position saved."):
+            if not self.saves.checkpoint("Current position saved."):
                 event.ignore()
                 return
         event.accept()
@@ -868,7 +830,7 @@ class EventLoggingController:
             return
         self._refresh_table()
         self._refresh_counts()
-        self._save_checkpoint("Interval deleted and annotations saved.")
+        self.saves.checkpoint("Interval deleted and annotations saved.")
 
     def _edit_interval_at_row(self, row: int) -> None:
         interval = self._interval_at_row(row)
@@ -897,7 +859,7 @@ class EventLoggingController:
             return
         self._refresh_table()
         self._refresh_counts()
-        self._save_checkpoint("Interval edited and annotations saved.")
+        self.saves.checkpoint("Interval edited and annotations saved.")
 
     def _remember_interval_edit(self) -> None:
         document = getattr(self, "document", self.annotation_service.document)
@@ -925,7 +887,7 @@ class EventLoggingController:
         self._cancel_interval_playback()
         self._refresh_table()
         self.workspace.intervals_panel.interval_table.selectRow(row)
-        self._save_checkpoint("Interval boundaries saved.")
+        self.saves.checkpoint("Interval boundaries saved.")
 
     def undo_interval_edit(self) -> None:
         if self._should_ignore_hotkey() or self.document is None or not self.interval_undo:
@@ -946,7 +908,7 @@ class EventLoggingController:
             self._cancel_interval_playback()
             self._refresh_table()
             self._refresh_counts()
-            self._save_checkpoint(
+            self.saves.checkpoint(
                 "Back to recording from %s. Press D at the real end."
                 % seconds_to_hhmmss(start_seconds)
             )
@@ -960,7 +922,7 @@ class EventLoggingController:
         self._cancel_interval_playback()
         self._refresh_table()
         self._refresh_counts()
-        self._save_checkpoint("Interval change undone and saved.")
+        self.saves.checkpoint("Interval change undone and saved.")
 
     def _cancel_interval_playback(self) -> None:
         pending = getattr(self, "pending_interval_playback", None)
@@ -1009,7 +971,7 @@ class EventLoggingController:
         if time.monotonic() >= request["deadline"]:
             self.video_player.pause()
             self._cancel_interval_playback()
-            self._set_status_text("Could not seek to the interval boundary. Try Play again.")
+            self.set_status_text("Could not seek to the interval boundary. Try Play again.")
             return
         if request["phase"] == "opening":
             if self.video_player.is_playing():
@@ -1032,10 +994,10 @@ class EventLoggingController:
                 self.playback_interval_end_seconds = request["end"]
                 self.video_player.play()
                 self.workspace.set_playback_active(True)
-                self._set_status_text("playing interval %d" % (request["row"] + 1))
+                self.set_status_text("playing interval %d" % (request["row"] + 1))
             else:
                 self.workspace.set_playback_active(False)
-                self._set_status_text("interval playback finished")
+                self.set_status_text("interval playback finished")
 
     def _jump_to_interval_start(self, row: int) -> None:
         interval = self._interval_at_row(row)
@@ -1043,7 +1005,7 @@ class EventLoggingController:
             return
         self._cancel_interval_playback()
         self.video_player.set_time_seconds(interval.start_time_seconds)
-        self._set_status_text("jumped to interval %d start" % interval.interval_id)
+        self.set_status_text("jumped to interval %d start" % interval.interval_id)
 
     def _interval_at_row(self, row: int):
         if self.document is None or row < 0 or row >= len(self.document.intervals):
@@ -1115,68 +1077,12 @@ class EventLoggingController:
             "info",
             False,
         )
-        self._set_status_text("Interval canceled")
+        self.set_status_text("Interval canceled")
 
     def _hotkey_exit_fullscreen(self) -> None:
         self.workspace.player_panel.annotation_timeline.track.cancel_drag()
         if self.window.video_fullscreen_enabled:
             self.window.set_fullscreen(False)
-
-    def _save_checkpoint(
-        self,
-        status_message: str,
-        update_runtime: bool = True,
-        quiet: bool = False,
-    ) -> bool:
-        if self.document is None:
-            return False
-        monitor = getattr(self, "work_time_monitor", None)
-        if monitor is not None:
-            monitor.flush()
-        if update_runtime:
-            self._update_document_runtime_state()
-
-        if not quiet:
-            self._set_save_state("saving")
-        try:
-            errors = validate_document(self.document)
-            if errors:
-                raise ValueError("\n".join(errors))
-            self.last_annotation_path = self.project_service.save(self.document)
-        except Exception as exc:
-            self._set_save_state("failed")
-            self._set_status_text("Annotation JSON save failed.")
-            if not quiet:
-                QMessageBox.warning(
-                    self.window,
-                    "JSON save failed",
-                    "Could not save the annotation JSON. The previous valid file was kept.\n\n%s"
-                    % exc,
-                )
-            return False
-
-        if not quiet:
-            self._set_save_state("saved")
-            self._set_status_text(status_message)
-        return True
-
-    def _update_document_runtime_state(self) -> None:
-        if self.document is None:
-            return
-        self.project_service.update_runtime_state(
-            document=self.document,
-            current_event_type=self._current_event_type(),
-            current_position_seconds=self.video_player.get_time_seconds(),
-            duration_seconds=self.video_player.get_duration_seconds(),
-        )
-
-    def _refresh_duration_metadata(self) -> None:
-        if self.document is None:
-            return
-        self.project_service.update_duration_metadata(
-            document=self.document,
-            duration_seconds=self.video_player.get_duration_seconds(),
-        )
 
     def _refresh_ui_from_document(self) -> None:
         self.workspace.set_pending_interval_start(None)
@@ -1240,14 +1146,14 @@ class EventLoggingController:
         self.workspace.set_playback_active(self.video_player.is_playing())
         if self.document is not None:
             old_duration = self.document.video_metadata.duration_seconds
-            self._refresh_duration_metadata()
+            self.saves.refresh_duration_metadata()
             if self.document.video_metadata.duration_seconds != old_duration:
                 self._update_timeline(current)
 
     def _set_speed(self, speed: float) -> None:
         self.workspace.notify_fullscreen_user_activity()
         if not self.video_player.set_rate(speed):
-            self._set_status_text("Could not set speed x%s" % speed)
+            self.set_status_text("Could not set speed x%s" % speed)
             self.workspace.set_active_speed(self.current_playback_speed)
         else:
             self.current_playback_speed = speed
@@ -1257,15 +1163,15 @@ class EventLoggingController:
         if not self._has_loaded_video(silent=True):
             return
         if self.video_player.is_playing():
-            self._set_status_text("pause video before rotation")
+            self.set_status_text("pause video before rotation")
             self._refresh_rotation_enabled()
             return
         if self.video_player.set_rotation_degrees(degrees):
             self.window.set_video_rotation_degrees(self.video_player.rotation_degrees)
-            self._set_status_text("rotation %ddeg" % self.video_player.rotation_degrees)
+            self.set_status_text("rotation %ddeg" % self.video_player.rotation_degrees)
         else:
             self.window.set_video_rotation_degrees(self.video_player.rotation_degrees)
-            self._set_status_text("could not change video rotation")
+            self.set_status_text("could not change video rotation")
 
     def _step_backward_frame(self) -> None:
         if not self._has_loaded_video(silent=True):
@@ -1273,7 +1179,7 @@ class EventLoggingController:
         self.workspace.notify_fullscreen_user_activity()
         self._cancel_interval_playback()
         if self.video_player.step_backward_frame():
-            self._set_status_text("previous frame")
+            self.set_status_text("previous frame")
             self._refresh_rotation_enabled()
 
     def _step_forward_frame(self) -> None:
@@ -1282,7 +1188,7 @@ class EventLoggingController:
         self.workspace.notify_fullscreen_user_activity()
         self._cancel_interval_playback()
         if self.video_player.step_forward_frame():
-            self._set_status_text("next frame")
+            self.set_status_text("next frame")
             self._refresh_rotation_enabled()
 
     def _toggle_play_pause(self) -> None:
@@ -1318,7 +1224,7 @@ class EventLoggingController:
             )
         if hasattr(self.window, "set_api_upload_available"):
             self.window.set_api_upload_available(
-                loaded and self._annotation_file_exists()
+                loaded and self.saves.file_exists()
             )
         if not loaded:
             self.workspace.set_playback_active(False)
@@ -1344,7 +1250,7 @@ class EventLoggingController:
         focused_widget = self.window.focusWidget()
         return isinstance(focused_widget, (QLineEdit, QAbstractSpinBox, QTextEdit))
 
-    def _current_event_type(self) -> str:
+    def current_event_type(self) -> str:
         return self.active_event_type.strip() or DEFAULT_EVENT_TYPE
 
     def _clear_event_type_focus(self) -> None:
@@ -1356,7 +1262,7 @@ class EventLoggingController:
     def _set_event_type_lamp(self, state: str) -> None:
         self.workspace.set_event_type_lamp(state)
 
-    def _update_hud_info(self) -> None:
+    def update_hud_info(self) -> None:
         hud = getattr(getattr(self, "video_player", None), "fullscreen_hud", None)
         if not isinstance(hud, FullscreenHud):
             return
@@ -1384,31 +1290,10 @@ class EventLoggingController:
         self.workspace.metadata_panel.set_video_subtitle("  ·  ".join(subtitle))
         parts.append({
             "saved": "✓ Saved", "saving": "Saving…", "dirty": "Unsaved changes", "failed": "⚠ Save failed",
-        }.get(getattr(self, "save_state", ""), ""))
+        }.get(self.saves.state, ""))
         hud.set_info("  ·  ".join(part for part in parts if part))
 
-    def _set_save_state(self, state: str) -> None:
-        self.save_state = state
-        self._update_hud_info()
-        if state in ("missing", "saved", "failed"):
-            self.last_stable_save_state = state
-        if hasattr(self.window, "set_save_state"):
-            self.window.set_save_state(state)
-        if hasattr(self.window, "set_annotation_file_available"):
-            self.window.set_annotation_file_available(
-                self.last_annotation_path is not None
-                and self.last_annotation_path.exists()
-            )
-        if hasattr(self.window, "set_api_upload_available"):
-            self.window.set_api_upload_available(self._annotation_file_exists())
-
-    def _annotation_file_exists(self) -> bool:
-        return (
-            self.last_annotation_path is not None
-            and self.last_annotation_path.exists()
-        )
-
-    def _set_status_text(self, text: str) -> None:
+    def set_status_text(self, text: str) -> None:
         self.workspace.set_status_text(text)
         level, persistent = self._fullscreen_feedback_appearance(text)
         if level == "error":
@@ -1512,24 +1397,3 @@ class EventLoggingController:
         if not autoplay:
             QTimer.singleShot(950, lambda: self.video_player.pause() if still_current() else None)
 
-    def _annotation_path_for_ui(self) -> Optional[Path]:
-        if self.last_annotation_path is not None:
-            return self.last_annotation_path
-        if self.document is None:
-            QMessageBox.warning(
-                self.window,
-                "No annotations",
-                "No annotation JSON has been saved yet.",
-            )
-            return None
-        annotation_path = self.project_service.annotation_path_for_video_name(
-            self.document.video_name
-        )
-        if not annotation_path.exists():
-            QMessageBox.warning(
-                self.window,
-                "No annotations",
-                "No annotation JSON has been saved yet.",
-            )
-            return None
-        return annotation_path

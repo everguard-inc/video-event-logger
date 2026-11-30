@@ -90,9 +90,9 @@ class NewWorkflowTest(unittest.TestCase):
         monitor, now = self.prepare_work_clock()
         now[0] = 2.5
         output = self.directory / "export.json"
-        with patch("video_event_logger.tasks.event_logging.controller.QFileDialog.getSaveFileName",
+        with patch("video_event_logger.tasks.event_logging.save_coordinator.QFileDialog.getSaveFileName",
                    return_value=(str(output), "")):
-            self.controller.validate_and_save()
+            self.controller.saves.export()
         self.assertEqual(json.loads(output.read_text())["active_work_seconds"], 2.5)
 
     def test_importing_annotations_preserves_work_time_without_adding_it_twice(self):
@@ -188,8 +188,8 @@ class NewWorkflowTest(unittest.TestCase):
         self.add_interval()
         working = self.controller.last_annotation_path
         output = self.directory / "delivery" / "chosen.json"
-        with patch("video_event_logger.tasks.event_logging.controller.QFileDialog.getSaveFileName", return_value=(str(output), "")):
-            self.controller.validate_and_save()
+        with patch("video_event_logger.tasks.event_logging.save_coordinator.QFileDialog.getSaveFileName", return_value=(str(output), "")):
+            self.controller.saves.export()
         self.assertTrue(output.exists())
         self.assertEqual(self.controller.last_annotation_path, working)
         self.controller._edit_interval_bounds(0, 12, 22)
@@ -198,9 +198,9 @@ class NewWorkflowTest(unittest.TestCase):
         self.assertNotIn(str(self.directory), output.read_text())
 
     def test_cancel_export_creates_no_delivery_file(self):
-        with patch("video_event_logger.tasks.event_logging.controller.QFileDialog.getSaveFileName", return_value=("", "")):
-            self.controller.validate_and_save()
-        self.assertEqual(self.controller.export_paths, {})
+        with patch("video_event_logger.tasks.event_logging.save_coordinator.QFileDialog.getSaveFileName", return_value=("", "")):
+            self.controller.saves.export()
+        self.assertEqual(self.controller.saves.export_paths, {})
 
     def test_import_shows_intervals_and_never_modifies_source(self):
         data = AnnotationDocument.empty(self.video.name)
@@ -699,7 +699,7 @@ class NewWorkflowTest(unittest.TestCase):
                 self.assertIsNone(self.app.activeModalWidget())
                 self.add_interval(1, 5)
                 self.controller._edit_interval_bounds(0, 2, 6)
-                self.assertTrue(self.controller._save_checkpoint("Saved while downloading"))
+                self.assertTrue(self.controller.saves.checkpoint("Saved while downloading"))
                 self.window.showMinimized()
                 QTest.qWait(10)
                 self.assertIs(queue.worker, worker)
@@ -906,8 +906,8 @@ class NewWorkflowTest(unittest.TestCase):
 
     def test_semantically_invalid_primary_does_not_replace_valid_backup(self):
         self.add_interval()
-        self.controller._save_checkpoint("saved")
-        self.controller._save_checkpoint("saved twice")
+        self.controller.saves.checkpoint("saved")
+        self.controller.saves.checkpoint("saved twice")
         path = self.controller.last_annotation_path
         backup = path.with_name(path.name + ".bak")
         original_backup = backup.read_bytes()

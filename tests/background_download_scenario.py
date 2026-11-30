@@ -86,7 +86,7 @@ def run(mode):
                         controller.annotation_service.start_interval(1)
                         controller.annotation_service.end_interval(2, "event", "while downloading")
                         controller._refresh_table()
-                        assert controller._save_checkpoint("Background test")
+                        assert controller.saves.checkpoint("Background test")
                         controller.download_video()
                         controller.download_dialog.close()
                         QTest.qWait(20)

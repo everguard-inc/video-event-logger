@@ -97,7 +97,7 @@ class MainWindow(QMainWindow):
         self.validate_save_action.setStatusTip(
             "Validate and save annotations to a chosen JSON file"
         )
-        self.validate_save_action.triggered.connect(self.controller.validate_and_save)
+        self.validate_save_action.triggered.connect(self.controller.saves.export)
         self.file_menu.addAction(self.validate_save_action)
 
         self.show_annotation_file_action = QAction(
@@ -108,7 +108,7 @@ class MainWindow(QMainWindow):
             "Open the folder containing the annotation JSON"
         )
         self.show_annotation_file_action.triggered.connect(
-            self.controller.show_annotation_file_in_folder
+            self.controller.saves.show_file_in_folder
         )
         self.file_menu.addAction(self.show_annotation_file_action)
 
