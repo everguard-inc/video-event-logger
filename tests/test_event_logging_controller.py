@@ -14,11 +14,13 @@ from video_event_logger.tasks.event_logging.controller import EventLoggingContro
 from video_event_logger.tasks.event_logging.interval_editor import IntervalEditor
 from video_event_logger.tasks.event_logging.playback_controls import PlaybackControls
 from video_event_logger.tasks.event_logging.save_coordinator import SaveCoordinator
+from video_event_logger.tasks.event_logging.video_session import VideoSession
 
 
 class EventLoggingControllerEndOfVideoTest(unittest.TestCase):
     def make_controller(self, start_seconds: float = 10.0, duration_seconds: float = 255.0):
         controller = object.__new__(EventLoggingController)
+        controller.session = VideoSession(controller)
         controller.saves = SaveCoordinator(controller)
         controller.playback = PlaybackControls(controller, None)
         controller.intervals = IntervalEditor(controller, None)
@@ -66,6 +68,7 @@ class EventLoggingControllerEndOfVideoTest(unittest.TestCase):
 
     def test_automatic_completion_creates_interval_with_exact_video_end(self) -> None:
         controller = object.__new__(EventLoggingController)
+        controller.session = VideoSession(controller)
         controller.saves = SaveCoordinator(controller)
         controller.playback = PlaybackControls(controller, None)
         controller.intervals = IntervalEditor(controller, None)
@@ -101,6 +104,7 @@ class EventLoggingControllerEndOfVideoTest(unittest.TestCase):
 class EventLoggingControllerPlaybackControlsTest(unittest.TestCase):
     def test_pending_event_type_marks_annotation_as_unsaved(self) -> None:
         controller = object.__new__(EventLoggingController)
+        controller.session = VideoSession(controller)
         controller.saves = SaveCoordinator(controller)
         controller.playback = PlaybackControls(controller, None)
         controller.intervals = IntervalEditor(controller, None)
@@ -119,6 +123,7 @@ class EventLoggingControllerPlaybackControlsTest(unittest.TestCase):
 
     def test_failed_speed_change_restores_previous_active_button(self) -> None:
         controller = object.__new__(EventLoggingController)
+        controller.session = VideoSession(controller)
         controller.saves = SaveCoordinator(controller)
         controller.playback = PlaybackControls(controller, None)
         controller.intervals = IntervalEditor(controller, None)
@@ -135,6 +140,7 @@ class EventLoggingControllerPlaybackControlsTest(unittest.TestCase):
 
     def _make_play_pause_controller(self, playing: bool) -> EventLoggingController:
         controller = object.__new__(EventLoggingController)
+        controller.session = VideoSession(controller)
         controller.saves = SaveCoordinator(controller)
         controller.playback = PlaybackControls(controller, None)
         controller.intervals = IntervalEditor(controller, None)
@@ -168,6 +174,7 @@ class EventLoggingControllerPlaybackControlsTest(unittest.TestCase):
 
     def test_escape_leaves_fullscreen_without_canceling_interval(self) -> None:
         controller = object.__new__(EventLoggingController)
+        controller.session = VideoSession(controller)
         controller.saves = SaveCoordinator(controller)
         controller.playback = PlaybackControls(controller, None)
         controller.intervals = IntervalEditor(controller, None)
@@ -183,6 +190,7 @@ class EventLoggingControllerPlaybackControlsTest(unittest.TestCase):
 
     def test_cancel_replaces_active_badge_with_top_status(self) -> None:
         controller = object.__new__(EventLoggingController)
+        controller.session = VideoSession(controller)
         controller.saves = SaveCoordinator(controller)
         controller.playback = PlaybackControls(controller, None)
         controller.intervals = IntervalEditor(controller, None)
@@ -206,6 +214,7 @@ class EventLoggingControllerPlaybackControlsTest(unittest.TestCase):
 
     def test_menu_rotation_updates_video_and_selected_menu_item(self) -> None:
         controller = object.__new__(EventLoggingController)
+        controller.session = VideoSession(controller)
         controller.saves = SaveCoordinator(controller)
         controller.playback = PlaybackControls(controller, None)
         controller.intervals = IntervalEditor(controller, None)
@@ -239,6 +248,7 @@ class EventLoggingControllerPlaybackControlsTest(unittest.TestCase):
 
     def test_only_error_status_is_forwarded_automatically_to_fullscreen_hud(self) -> None:
         controller = object.__new__(EventLoggingController)
+        controller.session = VideoSession(controller)
         controller.saves = SaveCoordinator(controller)
         controller.playback = PlaybackControls(controller, None)
         controller.intervals = IntervalEditor(controller, None)
@@ -256,6 +266,7 @@ class EventLoggingControllerPlaybackControlsTest(unittest.TestCase):
 
     def test_popup_off_start_uses_only_persistent_active_badge(self) -> None:
         controller = object.__new__(EventLoggingController)
+        controller.session = VideoSession(controller)
         controller.saves = SaveCoordinator(controller)
         controller.playback = PlaybackControls(controller, None)
         controller.intervals = IntervalEditor(controller, None)
@@ -276,6 +287,7 @@ class EventLoggingControllerPlaybackControlsTest(unittest.TestCase):
 
     def test_popup_on_start_keeps_persistent_active_interval_badge(self) -> None:
         controller = object.__new__(EventLoggingController)
+        controller.session = VideoSession(controller)
         controller.saves = SaveCoordinator(controller)
         controller.playback = PlaybackControls(controller, None)
         controller.intervals = IntervalEditor(controller, None)
@@ -296,6 +308,7 @@ class EventLoggingControllerPlaybackControlsTest(unittest.TestCase):
 
     def test_repeated_start_does_not_replace_active_interval_timestamp(self) -> None:
         controller = object.__new__(EventLoggingController)
+        controller.session = VideoSession(controller)
         controller.saves = SaveCoordinator(controller)
         controller.playback = PlaybackControls(controller, None)
         controller.intervals = IntervalEditor(controller, None)
@@ -322,6 +335,7 @@ class EventLoggingControllerPlaybackControlsTest(unittest.TestCase):
 class EventLoggingControllerCheckpointTest(unittest.TestCase):
     def make_controller(self) -> EventLoggingController:
         controller = object.__new__(EventLoggingController)
+        controller.session = VideoSession(controller)
         controller.saves = SaveCoordinator(controller)
         controller.playback = PlaybackControls(controller, None)
         controller.intervals = IntervalEditor(controller, None)
@@ -390,7 +404,7 @@ class EventLoggingControllerCheckpointTest(unittest.TestCase):
         self.assertEqual(result_data["intervals"], [])
 
     @patch(
-        "video_event_logger.tasks.event_logging.controller.QFileDialog.getOpenFileNames",
+        "video_event_logger.tasks.event_logging.video_session.QFileDialog.getOpenFileNames",
         return_value=(["/tmp/sample.mp4"], ""),
     )
     def test_opening_video_immediately_creates_empty_annotation_json(
@@ -398,6 +412,7 @@ class EventLoggingControllerCheckpointTest(unittest.TestCase):
         file_dialog: Mock,
     ) -> None:
         controller = object.__new__(EventLoggingController)
+        controller.session = VideoSession(controller)
         controller.saves = SaveCoordinator(controller)
         controller.playback = PlaybackControls(controller, None)
         controller.intervals = IntervalEditor(controller, None)
@@ -412,9 +427,9 @@ class EventLoggingControllerCheckpointTest(unittest.TestCase):
         controller.download_dialog = None
         controller.document = None
         controller.last_annotation_path = None
-        controller._set_video_loaded = Mock()
+        controller.set_video_loaded = Mock()
         controller.saves.refresh_duration_metadata = Mock()
-        controller._refresh_ui_from_document = Mock()
+        controller.refresh_ui_from_document = Mock()
         controller.playback.prepare_video_preview = Mock()
         controller.intervals.clear_event_type_focus = Mock()
         controller.intervals.event_type_apply_timer = Mock()
@@ -431,7 +446,7 @@ class EventLoggingControllerCheckpointTest(unittest.TestCase):
             ):
                 video_path = data_directory / "sample.mp4"
                 video_path.touch()
-                controller._open_video_path(video_path)
+                controller.session.open_video_path(video_path)
                 annotation_path = (
                     controller.project_service.annotation_path_for_video_name(
                         "sample.mp4"
@@ -443,7 +458,7 @@ class EventLoggingControllerCheckpointTest(unittest.TestCase):
 
         self.assertEqual(annotation_data["intervals"], [])
         self.assertEqual(controller.last_annotation_path, annotation_path)
-        controller._set_video_loaded.assert_called_once_with(True)
+        controller.set_video_loaded.assert_called_once_with(True)
 
     def test_syncing_loaded_work_preserves_saved_resume_position(self) -> None:
         controller = self.make_controller()
@@ -488,6 +503,7 @@ class VideoPreviewPreparationTest(unittest.TestCase):
         single_shot: Mock,
     ) -> None:
         controller = object.__new__(EventLoggingController)
+        controller.session = VideoSession(controller)
         controller.saves = SaveCoordinator(controller)
         controller.playback = PlaybackControls(controller, None)
         controller.intervals = IntervalEditor(controller, None)
@@ -507,6 +523,7 @@ class VideoPreviewPreparationTest(unittest.TestCase):
         single_shot: Mock,
     ) -> None:
         controller = object.__new__(EventLoggingController)
+        controller.session = VideoSession(controller)
         controller.saves = SaveCoordinator(controller)
         controller.playback = PlaybackControls(controller, None)
         controller.intervals = IntervalEditor(controller, None)
@@ -527,6 +544,7 @@ class PlaylistPreviewRaceTest(unittest.TestCase):
     @patch("video_event_logger.tasks.event_logging.playback_controls.QTimer.singleShot")
     def test_previous_video_callbacks_cannot_seek_or_pause_next_video(self, single_shot):
         controller = object.__new__(EventLoggingController)
+        controller.session = VideoSession(controller)
         controller.saves = SaveCoordinator(controller)
         controller.playback = PlaybackControls(controller, None)
         controller.intervals = IntervalEditor(controller, None)

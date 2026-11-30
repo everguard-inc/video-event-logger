@@ -64,7 +64,7 @@ def run(mode):
                 player.get_duration_seconds = Mock(return_value=120.0)
                 player.get_time_seconds = Mock(return_value=0.0)
             window.show()
-            assert controller._open_video_path(current)
+            assert controller.session.open_video_path(current)
             if playback:
                 player.play()
                 wait_for(lambda: player.is_playing() and player.get_time_seconds() > 0)

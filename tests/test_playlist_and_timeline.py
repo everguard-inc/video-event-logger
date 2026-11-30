@@ -51,7 +51,7 @@ class NewWorkflowTest(unittest.TestCase):
         player.set_time_seconds = Mock()
         self.video = self.directory / "clip.mp4"
         self.video.write_bytes(b"video content")
-        self.assertTrue(self.controller._open_video_path(self.video))
+        self.assertTrue(self.controller.session.open_video_path(self.video))
 
     def dispose_window(self):
         self.controller.work_time_monitor.stop()
@@ -81,9 +81,9 @@ class NewWorkflowTest(unittest.TestCase):
         self.assertEqual(saved["intervals"], [])
         other = self.directory / "other.mp4"
         other.touch()
-        self.assertTrue(self.controller._open_video_path(other))
+        self.assertTrue(self.controller.session.open_video_path(other))
         self.assertEqual(self.controller.document.active_work_seconds, 0)
-        self.assertTrue(self.controller._open_video_path(self.video))
+        self.assertTrue(self.controller.session.open_video_path(self.video))
         self.assertEqual(self.controller.document.active_work_seconds, 30)
 
     def test_export_includes_time_since_last_timer_tick(self):
@@ -102,13 +102,21 @@ class NewWorkflowTest(unittest.TestCase):
         data = self.controller.document.to_dict()
         data["active_work_seconds"] = 100
         source.write_text(json.dumps(data))
-        self.controller._open_annotations_path(source)
+        self.controller.session.open_annotations_path(source)
         self.assertEqual(self.controller.document.active_work_seconds, 200)
-        self.controller._open_annotations_path(source)
+        self.controller.session.open_annotations_path(source)
         self.assertEqual(self.controller.document.active_work_seconds, 200)
-        self.assertTrue(self.controller._open_video_path(self.video, source))
+        self.assertTrue(self.controller.session.open_video_path(self.video, source))
         self.assertEqual(self.controller.document.active_work_seconds, 200)
         self.assertEqual(json.loads(source.read_text())["active_work_seconds"], 100)
+
+    def test_opening_a_video_attaches_work_time_to_its_document(self):
+        second = self.directory / "second.mp4"
+        second.write_bytes(b"second video")
+        self.assertIs(self.controller.work_time_monitor.tracker.document, self.controller.document)
+        self.assertTrue(self.controller.session.open_video_path(second))
+        self.assertEqual(self.controller.document.video_name, "second.mp4")
+        self.assertIs(self.controller.work_time_monitor.tracker.document, self.controller.document)
 
     def test_work_timer_detects_input_and_excludes_download_window(self):
         from PySide6.QtCore import QEvent
@@ -164,10 +172,10 @@ class NewWorkflowTest(unittest.TestCase):
         second = self.directory / "other" / "clip.mp4"
         second.parent.mkdir()
         second.touch()
-        self.assertTrue(self.controller._open_video_path(second))
+        self.assertTrue(self.controller.session.open_video_path(second))
         self.assertNotEqual(first_output, self.controller.last_annotation_path)
         self.assertEqual(self.controller.document.intervals, [])
-        self.assertTrue(self.controller._open_video_path(self.video))
+        self.assertTrue(self.controller.session.open_video_path(self.video))
         self.assertEqual(len(self.controller.document.intervals), 1)
         self.assertEqual(self.controller.document.intervals[0].start_time_seconds, 10.0)
         self.assertEqual(len(self.window.workspace.playlist_panel.paths), 2)
@@ -177,11 +185,11 @@ class NewWorkflowTest(unittest.TestCase):
         second = self.directory / "second.mp4"
         second.touch()
         self.controller.annotation_service.start_interval(5)
-        self.assertFalse(self.controller._open_video_path(second))
+        self.assertFalse(self.controller.session.open_video_path(second))
         self.assertEqual(self.controller.current_video_path, self.video.resolve())
         self.controller.annotation_service.cancel_pending_interval()
         with patch.object(self.controller.project_service, "save", side_effect=OSError("disk full")):
-            self.assertFalse(self.controller._open_video_path(second))
+            self.assertFalse(self.controller.session.open_video_path(second))
         self.assertEqual(self.controller.current_video_path, self.video.resolve())
 
     def test_export_explicit_destination_is_snapshot_and_does_not_change_autosave(self):
@@ -208,8 +216,8 @@ class NewWorkflowTest(unittest.TestCase):
         source = self.directory / "received.json"
         source.write_text(json.dumps(data.to_dict()))
         original = source.read_bytes()
-        with patch("video_event_logger.tasks.event_logging.controller.QFileDialog.getOpenFileName", return_value=(str(source), "")):
-            self.controller.open_annotations()
+        with patch("video_event_logger.tasks.event_logging.video_session.QFileDialog.getOpenFileName", return_value=(str(source), "")):
+            self.controller.session.open_annotations()
         self.assertEqual(self.window.workspace.intervals_panel.interval_table.rowCount(), 1)
         self.assertEqual(len(self.window.workspace.player_panel.annotation_timeline.track.intervals), 1)
         self.controller.intervals.edit_interval_bounds(0, 12, 24)
@@ -222,8 +230,8 @@ class NewWorkflowTest(unittest.TestCase):
         source = self.directory / "bad.json"
         for payload in ('{"intervals": [null]}', '{"intervals":[{"start_time_seconds":0,"end_time_seconds":NaN}]}', '{"intervals":[{"start_time_seconds":0,"end_time_seconds":101}]}', 'broken'):
             source.write_text(payload)
-            with patch("video_event_logger.tasks.event_logging.controller.QFileDialog.getOpenFileName", return_value=(str(source), "")):
-                self.controller.open_annotations()
+            with patch("video_event_logger.tasks.event_logging.video_session.QFileDialog.getOpenFileName", return_value=(str(source), "")):
+                self.controller.session.open_annotations()
             self.assertEqual(self.controller.document.intervals[0].start_time_seconds, 10)
             self.assertEqual(source.read_text(), payload)
 
@@ -416,9 +424,9 @@ class NewWorkflowTest(unittest.TestCase):
         document = AnnotationDocument.empty(self.video.name)
         document.intervals = [Interval.create(1, 10, 20, "event", "")]
         source.write_text(json.dumps(document.to_dict()))
-        self.controller._open_annotations_path(source)
+        self.controller.session.open_annotations_path(source)
         self.controller.intervals.edit_interval_bounds(0, 12, 24)
-        self.controller.open_recent(self.window.recent_files.items("video")[0])
+        self.controller.session.open_recent(self.window.recent_files.items("video")[0])
         self.assertEqual(self.controller.document.intervals[0].start_time_seconds, 12)
         self.assertEqual(json.loads(source.read_text())["intervals"][0]["start_time_seconds"], 10)
 
@@ -427,12 +435,12 @@ class NewWorkflowTest(unittest.TestCase):
         document = AnnotationDocument.empty(self.video.name)
         document.intervals = [Interval.create(1, 10, 20, "event", "")]
         source.write_text(json.dumps(document.to_dict()))
-        self.controller._open_annotations_path(source)
+        self.controller.session.open_annotations_path(source)
         entry = self.window.recent_files.items("annotations")[0]
         second = self.directory / "second.mp4"
         second.touch()
-        self.controller._open_video_path(second)
-        self.controller.open_recent(entry)
+        self.controller.session.open_video_path(second)
+        self.controller.session.open_recent(entry)
         self.assertEqual(self.controller.current_video_path, self.video.resolve())
         self.assertEqual(self.controller.document.intervals[0].start_time_seconds, 10)
 
@@ -440,7 +448,7 @@ class NewWorkflowTest(unittest.TestCase):
     def test_missing_recent_video_preserves_current_document_and_history(self, warning):
         self.add_interval()
         history = list(self.window.recent_files.entries)
-        self.controller.open_recent({"kind": "video", "path": str(self.directory / "missing.mp4")})
+        self.controller.session.open_recent({"kind": "video", "path": str(self.directory / "missing.mp4")})
         warning.assert_called_once()
         self.assertEqual(self.window.recent_files.entries, history)
         self.assertEqual(len(self.controller.document.intervals), 1)
@@ -448,7 +456,7 @@ class NewWorkflowTest(unittest.TestCase):
     def test_recent_menu_reopens_selected_path_and_clear_keeps_playlist(self):
         self.window._refresh_recent_menu()
         video_menu = self.window.recent_menu.actions()[0].menu()
-        with patch.object(self.controller, "open_recent") as reopen:
+        with patch.object(self.controller.session, "open_recent") as reopen:
             video_menu.actions()[0].trigger()
         reopen.assert_called_once_with(self.window.recent_files.items("video")[0])
         self.window.recent_menu.actions()[-1].trigger()
@@ -456,19 +464,19 @@ class NewWorkflowTest(unittest.TestCase):
         self.assertEqual(self.window.workspace.playlist_panel.paths, [self.video.resolve()])
         self.assertTrue(self.video.exists())
 
-    @patch("video_event_logger.tasks.event_logging.controller.AnnotationSourceDialog")
+    @patch("video_event_logger.tasks.event_logging.video_session.AnnotationSourceDialog")
     def test_folder_history_records_accepted_selection_and_cancel_changes_nothing(self, dialog):
         from PySide6.QtWidgets import QDialog
         second = self.directory / "second.mkv"
         second.touch()
         before = list(self.window.recent_files.entries)
         dialog.return_value.exec.return_value = QDialog.DialogCode.Rejected
-        self.controller._open_video_folder(self.directory)
+        self.controller.session.open_video_folder_path(self.directory)
         self.assertEqual(self.window.recent_files.entries, before)
         self.assertEqual(len(self.window.workspace.playlist_panel.paths), 1)
         dialog.return_value.exec.return_value = QDialog.DialogCode.Accepted
         dialog.return_value.annotation_path.return_value = None
-        self.controller._open_video_folder(self.directory)
+        self.controller.session.open_video_folder_path(self.directory)
         self.assertEqual(len(self.window.recent_files.items("folder")), 1)
         self.assertEqual(len(self.window.recent_files.items("video")), 2)
         self.assertEqual(self.window.recent_files.items("video")[0]["path"], str(self.video.resolve()))
@@ -725,8 +733,8 @@ class NewWorkflowTest(unittest.TestCase):
         queue = self.controller.download_queue
         queue.enqueue("https://example.org/video.mp4", target, overwrite=True)
         try:
-            with patch.object(self.controller, "_save_before_switch") as save:
-                self.assertFalse(self.controller._open_video_path(target))
+            with patch.object(self.controller.session, "save_before_switch") as save:
+                self.assertFalse(self.controller.session.open_video_path(target))
                 save.assert_not_called()
         finally:
             queue.cancel_all()
@@ -865,8 +873,8 @@ class NewWorkflowTest(unittest.TestCase):
             (folder / name).touch()
         (folder / "nested").mkdir()
         (folder / "nested" / "hidden.mp4").touch()
-        with patch("video_event_logger.tasks.event_logging.controller.QFileDialog.getExistingDirectory", return_value=str(folder)), patch.object(self.controller, "_add_videos") as add:
-            self.controller.open_video_folder()
+        with patch("video_event_logger.tasks.event_logging.video_session.QFileDialog.getExistingDirectory", return_value=str(folder)), patch.object(self.controller.session, "add_videos") as add:
+            self.controller.session.open_video_folder()
         self.assertEqual([p.name for p in add.call_args.args[0]], ["a.mkv", "B.MP4"])
 
     def test_export_rejects_alias_to_source_video(self):
@@ -885,7 +893,7 @@ class NewWorkflowTest(unittest.TestCase):
         legacy_path = legacy_store.save(old)
         original = legacy_path.read_bytes()
         with patch("video_event_logger.tasks.event_logging.controller.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes):
-            self.assertTrue(self.controller._open_video_path(other))
+            self.assertTrue(self.controller.session.open_video_path(other))
         self.assertEqual(len(self.controller.document.intervals), 1)
         self.assertNotEqual(self.controller.last_annotation_path, legacy_path)
         self.assertEqual(legacy_path.read_bytes(), original)
@@ -897,10 +905,10 @@ class NewWorkflowTest(unittest.TestCase):
         imported.intervals = [Interval.create(1, 4, 8, "event", "")]
         source = self.directory / "shared.json"
         source.write_text(json.dumps(imported.to_dict()))
-        with patch("video_event_logger.tasks.event_logging.controller.QFileDialog.getOpenFileNames", return_value=([str(self.video), str(second)], "")), patch("video_event_logger.tasks.event_logging.controller.AnnotationSourceDialog") as dialog:
+        with patch("video_event_logger.tasks.event_logging.video_session.QFileDialog.getOpenFileNames", return_value=([str(self.video), str(second)], "")), patch("video_event_logger.tasks.event_logging.video_session.AnnotationSourceDialog") as dialog:
             dialog.return_value.exec.return_value = 1
             dialog.return_value.annotation_path.return_value = source
-            self.controller.open_video_file()
+            self.controller.session.open_video_file()
         self.assertEqual(len(self.window.workspace.playlist_panel.paths), 2)
         self.assertEqual(self.controller.document.intervals[0].start_time_seconds, 4)
 
@@ -923,14 +931,14 @@ class NewWorkflowTest(unittest.TestCase):
         path = store.annotation_path_for_video_name(second.name)
         invalid = '{"video_name":"second.mp4","last_playback_position_seconds":-1}'
         path.write_text(invalid)
-        self.assertFalse(self.controller._open_video_path(second))
+        self.assertFalse(self.controller.session.open_video_path(second))
         self.assertEqual(self.controller.current_video_path, self.video.resolve())
         self.assertEqual(path.read_text(), invalid)
 
     def test_import_uses_numeric_times_instead_of_stale_display_strings(self):
         source = self.directory / "shared.json"
         source.write_text(json.dumps({"video_name": "clip.mp4", "intervals": [{"start_time_seconds": 5, "end_time_seconds": 6, "start_time_hhmmss": ["invalid"], "end_time_hhmmss": "stale"}]}))
-        document = self.controller._read_import(source, self.video, 100)
+        document = self.controller.session.read_import(source, self.video, 100)
         self.assertEqual(document.intervals[0].start_time_hhmmss, "00:00:05.000")
         self.assertEqual(document.intervals[0].end_time_hhmmss, "00:00:06.000")
 

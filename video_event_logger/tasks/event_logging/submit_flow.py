@@ -82,7 +82,7 @@ class SubmitFlow:
         dialog.submit_requested.connect(self.send)
         dialog.cancel_upload_requested.connect(self.abort)
         dialog.settings_requested.connect(window.show_connection_settings)
-        dialog.next_video_requested.connect(lambda: host.step_playlist(1))
+        dialog.next_video_requested.connect(lambda: host.session.step_playlist(1))
         dialog.finished.connect(lambda _result, current=dialog: self._dialog_closed(current))
         self.dialog = dialog
         dialog.open()

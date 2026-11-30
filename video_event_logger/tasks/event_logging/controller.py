@@ -1,4 +1,3 @@
-import json
 
 from pathlib import Path
 from typing import Optional
@@ -8,8 +7,6 @@ from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtNetwork import QNetworkAccessManager
 from PySide6.QtWidgets import (
     QApplication,
-    QDialog,
-    QFileDialog,
     QLineEdit,
     QAbstractSpinBox,
     QTextEdit,
@@ -20,17 +17,15 @@ from video_event_logger.app_config import DEFAULT_EVENT_TYPE
 from video_event_logger.application.annotation_service import AnnotationService
 from video_event_logger.application.project_service import ProjectService
 from video_event_logger.models.annotation import AnnotationDocument
-from video_event_logger.services.annotation_store import AnnotationStore, CorruptedAnnotationError
-from video_event_logger.services.path_utils import is_supported_video
+from video_event_logger.services.annotation_store import AnnotationStore
 from video_event_logger.services.time_utils import seconds_to_hhmmss
-from video_event_logger.services.validation import validate_document
 from video_event_logger.tasks.event_logging.interval_editor import IntervalEditor
 from video_event_logger.tasks.event_logging.playback_controls import PlaybackControls
 from video_event_logger.tasks.event_logging.save_coordinator import SaveCoordinator
 from video_event_logger.tasks.event_logging.submit_flow import SubmitFlow
+from video_event_logger.tasks.event_logging.video_session import VideoSession
 from video_event_logger.tasks.event_logging.ui.help_dialog import AnnotatorHelpDialog
 from video_event_logger.tasks.event_logging.ui.workspace import EventLoggingWorkspace
-from video_event_logger.tasks.event_logging.ui.playlist_panel import AnnotationSourceDialog
 from video_event_logger.ui.fullscreen_hud import FullscreenHud
 from video_event_logger.ui.work_time_monitor import WorkTimeMonitor
 from video_event_logger.ui.video_download_dialog import VideoDownloadDialog, auto_playlist_enabled
@@ -44,14 +39,13 @@ class EventLoggingController:
         self.video_player = self.workspace.video_player
         self.project_service = ProjectService(AnnotationStore())
         self.annotation_service = AnnotationService()
-        self.current_video_path = None  # type: Optional[Path]
+        self.session = VideoSession(self)
         self.download_dialog = None
         self.close_after_download = False
         self.download_queue = DownloadQueue(window, lambda: self.current_video_path)
         self.download_queue.completed.connect(self._download_completed)
         self.download_queue.idle.connect(self._download_stopped)
         self.download_queue.changed.connect(self._update_download_status)
-        self.document = None  # type: Optional[AnnotationDocument]
         self.saves = SaveCoordinator(self)
         self.intervals = IntervalEditor(self, window)
         self.playback = PlaybackControls(self, window)
@@ -61,7 +55,7 @@ class EventLoggingController:
 
         self._connect_signals()
         self._connect_shortcuts()
-        self._set_video_loaded(False)
+        self.set_video_loaded(False)
         self.intervals.set_event_type_lamp("active")
         self.saves.set_state("missing")
         if hasattr(self.window, "set_video_rotation_degrees"):
@@ -78,6 +72,22 @@ class EventLoggingController:
         self.timer.start()
         self.work_time_monitor = WorkTimeMonitor(self)
         QTimer.singleShot(0, self.intervals.clear_event_type_focus)
+
+    @property
+    def document(self) -> Optional[AnnotationDocument]:
+        return self.session.document
+
+    @document.setter
+    def document(self, document: Optional[AnnotationDocument]) -> None:
+        self.session.document = document
+
+    @property
+    def current_video_path(self) -> Optional[Path]:
+        return self.session.current_video_path
+
+    @current_video_path.setter
+    def current_video_path(self, path: Optional[Path]) -> None:
+        self.session.current_video_path = path
 
     @property
     def last_annotation_path(self) -> Optional[Path]:
@@ -153,12 +163,12 @@ class EventLoggingController:
             lambda: timeline.select_row(intervals_panel.selected_row())
         )
         playlist = self.workspace.playlist_panel
-        playlist.add_videos.connect(self.open_video_file)
-        playlist.add_folder.connect(self.open_video_folder)
-        playlist.open_annotations.connect(self.open_annotations)
-        playlist.activated.connect(self._activate_playlist_row)
-        playlist.previous.connect(lambda: self.step_playlist(-1))
-        playlist.next_video.connect(lambda: self.step_playlist(1))
+        playlist.add_videos.connect(self.session.open_video_file)
+        playlist.add_folder.connect(self.session.open_video_folder)
+        playlist.open_annotations.connect(self.session.open_annotations)
+        playlist.activated.connect(self.session.activate_playlist_row)
+        playlist.previous.connect(lambda: self.session.step_playlist(-1))
+        playlist.next_video.connect(lambda: self.session.step_playlist(1))
 
     def _connect_shortcuts(self) -> None:
         self._add_shortcut("Space", self._hotkey_toggle_play_pause)
@@ -189,18 +199,11 @@ class EventLoggingController:
         dialog = AnnotatorHelpDialog(self.window)
         dialog.exec()
 
-    def open_video_file(self) -> None:
-        paths, _ = QFileDialog.getOpenFileNames(
-            self.window, "Open Videos", "", "Video files (*.mp4 *.mkv)"
-        )
-        if paths:
-            self._add_videos([Path(path) for path in paths])
-
     def download_video(self) -> None:
         if self.download_dialog is None:
             dialog = VideoDownloadDialog(self.window.settings, self.download_queue, self.window)
             self.download_dialog = dialog
-            dialog.open_requested.connect(self._open_video_path)
+            dialog.open_requested.connect(self.session.open_video_path)
             dialog.playlist_requested.connect(self._add_download_to_playlist)
         self.download_dialog.show()
         self.download_dialog.raise_()
@@ -225,221 +228,6 @@ class EventLoggingController:
         if self.close_after_download:
             self.close_after_download = False
             QTimer.singleShot(0, self.window.close)
-
-    def open_video_folder(self) -> None:
-        directory = QFileDialog.getExistingDirectory(self.window, "Open Video Folder")
-        if not directory:
-            return
-        self._open_video_folder(Path(directory))
-
-    def _open_video_folder(self, directory: Path) -> None:
-        try:
-            paths = sorted((p for p in directory.iterdir() if p.is_file() and is_supported_video(p)),
-                           key=lambda p: p.name.casefold())
-        except OSError as exc:
-            QMessageBox.warning(self.window, "Cannot open folder", str(exc))
-            return
-        if not paths:
-            QMessageBox.information(self.window, "No videos", "This folder contains no MP4 or MKV videos.")
-            return
-        if self._add_videos(paths):
-            self._record_recent("folder", directory)
-
-    def _add_videos(self, paths) -> bool:
-        paths = [path.resolve() for path in paths if is_supported_video(path)]
-        if not paths:
-            return False
-        dialog = AnnotationSourceDialog(paths[0], self.window)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
-            return False
-        if not self._open_video_path(paths[0], dialog.annotation_path()):
-            return False
-        self.workspace.playlist_panel.add_paths(paths)
-        # All explicitly selected videos belong in history, with the active one first.
-        for path in reversed(paths):
-            if path.is_file():
-                self._record_recent("video", path)
-        return True
-
-    def _record_recent(self, kind, path, video=None) -> None:
-        history = getattr(self.window, "recent_files", None)
-        if history is not None:
-            history.record(kind, path, video)
-
-    def open_recent(self, entry) -> None:
-        path = Path(entry["path"])
-        if entry["kind"] == "video":
-            self._open_video_path(path)
-        elif entry["kind"] == "folder":
-            self._open_video_folder(path)
-        elif entry["kind"] == "annotations":
-            video = Path(entry["video"])
-            if video == self.current_video_path:
-                self._open_annotations_path(path)
-            else:
-                self._open_video_path(video, path)
-
-    def _save_before_switch(self) -> bool:
-        if self.document is None:
-            return True
-        if self.annotation_service.has_pending_interval():
-            QMessageBox.warning(self.window, "Interval active", "Finish the interval or cancel it with Q before switching video or annotations.")
-            return False
-        self.intervals.event_type_apply_timer.stop()
-        self.intervals.active_event_type = self.workspace.event_type_text().strip() or DEFAULT_EVENT_TYPE
-        return self.saves.checkpoint("Current annotations saved.")
-
-    def _read_import(self, path: Path, video_path: Path, duration=None):
-        # Imported files are read without recovery renames or writes to their source.
-        try:
-            def reject_constant(value):
-                raise ValueError("Invalid number: " + value)
-            data = json.loads(path.read_text(encoding="utf-8"), parse_constant=reject_constant)
-            if not isinstance(data, dict) or not isinstance(data.get("intervals"), list):
-                raise ValueError("Expected an annotation JSON object with an intervals list.")
-            if any(not isinstance(item, dict) or not all(key in item for key in ("start_time_seconds", "end_time_seconds")) for item in data["intervals"]):
-                raise ValueError("Every interval must contain start_time_seconds and end_time_seconds.")
-            document = AnnotationDocument.from_dict(data)
-            original_name = document.video_name
-            document.video_name = video_path.name
-            if duration is not None:
-                document.video_metadata.duration_seconds = duration
-            errors = validate_document(document)
-            if errors:
-                raise ValueError("\n".join(errors))
-            if original_name and original_name != video_path.name:
-                answer = QMessageBox.question(self.window, "Different video name",
-                    "These annotations name %s, but the selected video is %s. Use them for this video?" % (original_name, video_path.name),
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
-                if answer != QMessageBox.StandardButton.Yes:
-                    return None
-            return document
-        except (OSError, ValueError, TypeError, AttributeError, OverflowError) as exc:
-            QMessageBox.warning(self.window, "Cannot open annotations", str(exc))
-            return None
-
-    def _open_video_path(self, video_path: Path, annotation_path: Optional[Path] = None, autoplay=False) -> bool:
-        video_path = video_path.resolve()
-        if getattr(self, "download_queue", None) is not None and self.download_queue.reserves_path(video_path):
-            self.set_status_text("This file is being downloaded. Wait for the download to finish before opening it.")
-            return False
-        if not video_path.is_file() or not is_supported_video(video_path):
-            QMessageBox.warning(self.window, "Cannot open video", "Select an existing MP4 or MKV file.\n%s" % video_path)
-            return False
-        if not self._save_before_switch():
-            return False
-        project = ProjectService(AnnotationStore(video_path))
-        document = project.create_empty_document(video_path.name)
-        if annotation_path is not None:
-            document = self._read_import(annotation_path, video_path)
-            if document is None:
-                return False
-        else:
-            paths = project.existing_paths(video_path.name)
-            legacy_paths = {}
-            for old_key, source_key in (("legacy_annotation", "annotation"),
-                                        ("legacy_backup", "backup"),
-                                        ("legacy_autosave", "legacy_autosave")):
-                if old_key in paths:
-                    legacy_paths[source_key] = paths[old_key]
-            legacy = project.existing_sources(legacy_paths)
-            sources = project.existing_sources({key: value for key, value in paths.items() if not key.startswith("legacy_")})
-            if not sources and legacy:
-                answer = QMessageBox.question(self.window, "Existing annotations",
-                    "Older annotations were found for this filename. Load them for this video?\n\n%s" % legacy[0],
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
-                if answer == QMessageBox.StandardButton.Yes:
-                    sources = legacy
-            recovered = False
-            for source in sources:
-                try:
-                    document = project.load_document(source, video_path.name)
-                    document.video_name = video_path.name
-                    if validate_document(document):
-                        raise ValueError("Invalid saved annotation data")
-                    recovered = True
-                    break
-                except (OSError, ValueError, TypeError, AttributeError, OverflowError, CorruptedAnnotationError) as exc:
-                    QMessageBox.warning(self.window, "Cannot load saved annotations", "%s\n%s\nTrying the next recovery file, if available." % (source, exc))
-                    document = project.create_empty_document(video_path.name)
-            if sources and not recovered:
-                return False
-        if self.current_video_path == video_path and self.document is not None:
-            document.active_work_seconds = max(document.active_work_seconds, self.document.active_work_seconds)
-        self.playback.preview_generation = getattr(self, "preview_generation", 0) + 1
-        if not self.video_player.load_video(video_path):
-            QMessageBox.warning(self.window, "VLC unavailable", "Could not initialize VLC playback.\n%s" % self.video_player.last_error)
-            return False
-        self.intervals.event_type_apply_timer.stop()
-        self.playback.scrub_seek_timer.stop()
-        self.playback.pending_scrub_seconds = None
-        self.playback.cancel_interval_playback()
-        self.intervals.interval_undo = []
-        self.auto_advance_handled = False
-        self.current_video_path = video_path
-        self.project_service = project
-        self.document = document
-        monitor = getattr(self, "work_time_monitor", None)
-        if monitor is not None:
-            monitor.attach(document)
-        self.annotation_service.set_document(document)
-        annotation_file = project.annotation_path_for_video_name(document.video_name)
-        self.last_annotation_path = annotation_file if annotation_file.exists() else None
-        self._set_video_loaded(True)
-        self.window.set_video_rotation_degrees(self.video_player.rotation_degrees)
-        self.workspace.player_panel.annotation_timeline.zoom.setValue(1)
-        self.workspace.playlist_panel.add_paths([video_path])
-        self.workspace.playlist_panel.set_current(video_path)
-        self.workspace.playlist_panel.annotation_label.setText("Autosave in results folder\nUse Save Annotations to export.")
-        self.workspace.playlist_panel.annotation_label.setToolTip(str(annotation_file))
-        self.saves.refresh_duration_metadata()
-        self._refresh_ui_from_document()
-        target = document.last_playback_position_seconds
-        if self.document.video_metadata.duration_seconds is not None and target >= self.document.video_metadata.duration_seconds:
-            target = 0.0
-        self.saves.checkpoint("Annotation JSON saved.", update_runtime=False)
-        self.playback.prepare_video_preview(0.0 if autoplay else target, autoplay=autoplay)
-        self.intervals.clear_event_type_focus()
-        self._record_recent("video", video_path)
-        if annotation_path is not None:
-            self._record_recent("annotations", annotation_path, video_path)
-        return True
-
-    def open_annotations(self) -> None:
-        if not self.has_loaded_video():
-            return
-        path, _ = QFileDialog.getOpenFileName(self.window, "Open Annotations", str(self.current_video_path.parent), "Annotations (*.json)")
-        if not path:
-            return
-        self._open_annotations_path(Path(path))
-
-    def _open_annotations_path(self, path: Path) -> None:
-        document = self._read_import(path, self.current_video_path, self.video_player.get_duration_seconds())
-        if document is None or not self._save_before_switch():
-            return
-        # Reimporting intervals must not erase time already spent on this video
-        # or double-count a previously exported copy of its counter.
-        document.active_work_seconds = max(document.active_work_seconds, self.document.active_work_seconds)
-        self.document = document
-        self.work_time_monitor.attach(document)
-        self.annotation_service.set_document(document)
-        self.intervals.interval_undo = []
-        self.playback.cancel_interval_playback()
-        self.saves.refresh_duration_metadata()
-        self._refresh_ui_from_document()
-        self.saves.checkpoint("Imported annotations saved to the working file.")
-        self._record_recent("annotations", path, self.current_video_path)
-
-    def _activate_playlist_row(self, row: int, autoplay=False) -> None:
-        paths = self.workspace.playlist_panel.paths
-        if 0 <= row < len(paths) and paths[row] != self.current_video_path:
-            if not self._open_video_path(paths[row], autoplay=autoplay):
-                self.workspace.playlist_panel.set_current(self.current_video_path)
-
-    def step_playlist(self, delta: int, autoplay=False) -> None:
-        paths = self.workspace.playlist_panel.paths
-        if self.current_video_path in paths:
-            self._activate_playlist_row(paths.index(self.current_video_path) + delta, autoplay)
 
     def close_event(self, event) -> None:  # type: ignore[no-untyped-def]
         downloads = getattr(self, "download_queue", None)
@@ -531,7 +319,7 @@ class EventLoggingController:
         if self.window.video_fullscreen_enabled:
             self.window.set_fullscreen(False)
 
-    def _refresh_ui_from_document(self) -> None:
+    def refresh_ui_from_document(self) -> None:
         self.workspace.set_pending_interval_start(None)
         if self.document is None:
             self.workspace.set_video_name("N/A")
@@ -576,7 +364,7 @@ class EventLoggingController:
             self.intervals.finish_pending_interval_at_video_end(current)
         if interaction_idle and not self.intervals.is_completing_interval and self.video_player.is_ended() and not self.auto_advance_handled and self.workspace.playlist_panel.auto_next.isChecked():
             self.auto_advance_handled = True
-            self.step_playlist(1, autoplay=True)
+            self.session.step_playlist(1, autoplay=True)
             return
         if self.video_player.is_playing():
             self.auto_advance_handled = False
@@ -588,7 +376,7 @@ class EventLoggingController:
             if self.document.video_metadata.duration_seconds != old_duration:
                 self.playback.update_timeline(current)
 
-    def _set_video_loaded(self, loaded: bool) -> None:
+    def set_video_loaded(self, loaded: bool) -> None:
         self.workspace.set_video_loaded(loaded)
         if hasattr(self.window, "set_video_fullscreen_available"):
             self.window.set_video_fullscreen_available(loaded)

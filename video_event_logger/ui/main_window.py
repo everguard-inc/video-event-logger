@@ -74,10 +74,10 @@ class MainWindow(QMainWindow):
         self.open_video_action = QAction("Open Videos…", self)
         self.open_video_action.setShortcut(QKeySequence.StandardKey.Open)
         self.open_video_action.setStatusTip("Add MP4 or MKV videos to the playlist")
-        self.open_video_action.triggered.connect(self.controller.open_video_file)
+        self.open_video_action.triggered.connect(self.controller.session.open_video_file)
         self.file_menu.addAction(self.open_video_action)
         self.open_folder_action = QAction("Open Folder…", self)
-        self.open_folder_action.triggered.connect(self.controller.open_video_folder)
+        self.open_folder_action.triggered.connect(self.controller.session.open_video_folder)
         self.file_menu.addAction(self.open_folder_action)
         self.download_video_action = QAction("Download Video from Link…", self)
         self.download_video_action.setShortcut(QKeySequence("Ctrl+Shift+J"))
@@ -85,7 +85,7 @@ class MainWindow(QMainWindow):
         self.download_video_action.triggered.connect(self.controller.download_video)
         self.file_menu.addAction(self.download_video_action)
         self.open_annotations_action = QAction("Open Annotations…", self)
-        self.open_annotations_action.triggered.connect(self.controller.open_annotations)
+        self.open_annotations_action.triggered.connect(self.controller.session.open_annotations)
         self.file_menu.addAction(self.open_annotations_action)
         self.recent_menu = self.file_menu.addMenu("Recent")
         self.recent_menu.aboutToShow.connect(self._refresh_recent_menu)
@@ -270,7 +270,7 @@ class MainWindow(QMainWindow):
                     detail += "\nVideo: " + entry["video"]
                 action.setToolTip(detail)
                 action.setStatusTip(detail.replace("\n", " · "))
-                action.triggered.connect(lambda checked=False, item=entry: self.controller.open_recent(item))
+                action.triggered.connect(lambda checked=False, item=entry: self.controller.session.open_recent(item))
         self.clear_history_action.setEnabled(bool(self.recent_files.entries))
 
     def _build_status_bar(self) -> None:

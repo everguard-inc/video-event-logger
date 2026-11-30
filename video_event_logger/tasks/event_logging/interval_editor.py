@@ -164,14 +164,16 @@ class IntervalEditor:
                 event_type, comment = dialog.values()
 
             try:
-                self.remember_interval_edit()
+                remembered = self.remember_interval_edit()
                 self.host.annotation_service.end_interval(end_seconds, event_type, comment)
             except (MissingIntervalStartError, InvalidIntervalError):
-                self.interval_undo.pop()
+                if remembered:
+                    self.interval_undo.pop()
                 self.notify("The interval could not be saved. Check Start and End.", "error")
                 return
-            # Ctrl+Z right after End reopens this interval instead of deleting it.
-            self.end_undo_entry = (self.interval_undo[-1], start_seconds)
+            if remembered:
+                # Ctrl+Z right after End reopens this interval instead of deleting it.
+                self.end_undo_entry = (self.interval_undo[-1], start_seconds)
 
             self.host.workspace.set_pending_interval_start(None)
             self.host.refresh_table()
@@ -234,15 +236,15 @@ class IntervalEditor:
         self.host.refresh_counts()
         self.host.saves.checkpoint("Interval edited and annotations saved.")
 
-    def remember_interval_edit(self) -> None:
-        document = getattr(self, "document", self.host.annotation_service.document)
+    def remember_interval_edit(self) -> bool:
+        """Push an undo snapshot of the intervals; False when no document is open."""
+        document = self.host.document
         if document is None:
-            return
-        if not hasattr(self, "interval_undo"):
-            self.interval_undo = []
+            return False
         self.interval_undo.append(copy.deepcopy(document.intervals))
         self.interval_undo = self.interval_undo[-50:]
         self.end_undo_entry = None
+        return True
 
     def edit_interval_bounds(self, row: int, start: float, end: float) -> None:
         if self.host.interval_at_row(row) is None:
