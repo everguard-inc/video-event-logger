@@ -74,10 +74,10 @@ class MainWindow(QMainWindow):
         self.open_video_action = QAction("Open Videos…", self)
         self.open_video_action.setShortcut(QKeySequence.StandardKey.Open)
         self.open_video_action.setStatusTip("Add MP4 or MKV videos to the playlist")
-        self.open_video_action.triggered.connect(self.controller.open_video_file)
+        self.open_video_action.triggered.connect(self.controller.session.open_video_file)
         self.file_menu.addAction(self.open_video_action)
         self.open_folder_action = QAction("Open Folder…", self)
-        self.open_folder_action.triggered.connect(self.controller.open_video_folder)
+        self.open_folder_action.triggered.connect(self.controller.session.open_video_folder)
         self.file_menu.addAction(self.open_folder_action)
         self.download_video_action = QAction("Download Video from Link…", self)
         self.download_video_action.setShortcut(QKeySequence("Ctrl+Shift+J"))
@@ -85,7 +85,7 @@ class MainWindow(QMainWindow):
         self.download_video_action.triggered.connect(self.controller.download_video)
         self.file_menu.addAction(self.download_video_action)
         self.open_annotations_action = QAction("Open Annotations…", self)
-        self.open_annotations_action.triggered.connect(self.controller.open_annotations)
+        self.open_annotations_action.triggered.connect(self.controller.session.open_annotations)
         self.file_menu.addAction(self.open_annotations_action)
         self.recent_menu = self.file_menu.addMenu("Recent")
         self.recent_menu.aboutToShow.connect(self._refresh_recent_menu)
@@ -97,7 +97,7 @@ class MainWindow(QMainWindow):
         self.validate_save_action.setStatusTip(
             "Validate and save annotations to a chosen JSON file"
         )
-        self.validate_save_action.triggered.connect(self.controller.validate_and_save)
+        self.validate_save_action.triggered.connect(self.controller.saves.export)
         self.file_menu.addAction(self.validate_save_action)
 
         self.show_annotation_file_action = QAction(
@@ -108,7 +108,7 @@ class MainWindow(QMainWindow):
             "Open the folder containing the annotation JSON"
         )
         self.show_annotation_file_action.triggered.connect(
-            self.controller.show_annotation_file_in_folder
+            self.controller.saves.show_file_in_folder
         )
         self.file_menu.addAction(self.show_annotation_file_action)
 
@@ -119,7 +119,7 @@ class MainWindow(QMainWindow):
             "Review and upload this video's annotations to the configured connection"
         )
         self.upload_annotations_action.triggered.connect(
-            self.controller.upload_annotations
+            self.controller.submit.start
         )
         self.file_menu.addAction(self.upload_annotations_action)
 
@@ -132,7 +132,7 @@ class MainWindow(QMainWindow):
         self.edit_menu = self.menuBar().addMenu("&Edit")
         self.undo_interval_action = QAction("Undo Interval Edit", self)
         self.undo_interval_action.setShortcut(QKeySequence.StandardKey.Undo)
-        self.undo_interval_action.triggered.connect(self.controller.undo_interval_edit)
+        self.undo_interval_action.triggered.connect(self.controller.intervals.undo_interval_edit)
         self.edit_menu.addAction(self.undo_interval_action)
 
         self.view_menu = self.menuBar().addMenu("&View")
@@ -180,7 +180,7 @@ class MainWindow(QMainWindow):
             action = QAction("%d°" % degrees, self)
             action.setCheckable(True)
             action.triggered.connect(
-                lambda checked=False, selected_degrees=degrees: self.controller.set_video_rotation(
+                lambda checked=False, selected_degrees=degrees: self.controller.playback.set_video_rotation(
                     selected_degrees
                 )
             )
@@ -270,7 +270,7 @@ class MainWindow(QMainWindow):
                     detail += "\nVideo: " + entry["video"]
                 action.setToolTip(detail)
                 action.setStatusTip(detail.replace("\n", " · "))
-                action.triggered.connect(lambda checked=False, item=entry: self.controller.open_recent(item))
+                action.triggered.connect(lambda checked=False, item=entry: self.controller.session.open_recent(item))
         self.clear_history_action.setEnabled(bool(self.recent_files.entries))
 
     def _build_status_bar(self) -> None:

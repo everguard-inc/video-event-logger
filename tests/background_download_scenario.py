@@ -53,7 +53,7 @@ def run(mode):
                 patch("video_event_logger.ui.video_player.VideoPlayer._attach_video_surface"):
             window = MainWindow()
             controller = window.controller
-            controller._prepare_video_preview = Mock()
+            controller.playback.prepare_video_preview = Mock()
             player = controller.video_player
             if playback:
                 current = Path(playback)
@@ -64,7 +64,7 @@ def run(mode):
                 player.get_duration_seconds = Mock(return_value=120.0)
                 player.get_time_seconds = Mock(return_value=0.0)
             window.show()
-            assert controller._open_video_path(current)
+            assert controller.session.open_video_path(current)
             if playback:
                 player.play()
                 wait_for(lambda: player.is_playing() and player.get_time_seconds() > 0)
@@ -85,8 +85,8 @@ def run(mode):
                         controller.download_dialog.background_button.click()
                         controller.annotation_service.start_interval(1)
                         controller.annotation_service.end_interval(2, "event", "while downloading")
-                        controller._refresh_table()
-                        assert controller._save_checkpoint("Background test")
+                        controller.refresh_table()
+                        assert controller.saves.checkpoint("Background test")
                         controller.download_video()
                         controller.download_dialog.close()
                         QTest.qWait(20)
