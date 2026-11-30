@@ -178,7 +178,7 @@ Run the unit test suite:
 QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests -v
 ```
 
-GitHub Actions runs the same suite on every pull request and on pushes to `main` ([`.github/workflows/tests.yml`](.github/workflows/tests.yml)) on Ubuntu 24.04 and macOS 14 with Python 3.12. The CI runners have no libVLC, so the player stays unloaded there; real VLC playback is covered only by the manual release smoke test.
+GitHub Actions runs the same suite on every pull request and on pushes to `main` ([`.github/workflows/tests.yml`](.github/workflows/tests.yml)) on Ubuntu 24.04 and the current macOS runner (`macos-latest`) with Python 3.12. The CI runners have no libVLC, so the player stays unloaded there; real VLC playback is covered only by the manual release smoke test.
 
 Run a Python syntax/import compilation check:
 
