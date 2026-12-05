@@ -473,6 +473,34 @@ class NewWorkflowTest(unittest.TestCase):
         self.assertEqual(len(self.window.recent_files.items("video")), 2)
         self.assertEqual(self.window.recent_files.items("video")[0]["path"], str(self.video.resolve()))
 
+    def test_open_dialog_tells_whether_saved_work_was_found(self):
+        from video_event_logger.tasks.event_logging.ui.playlist_panel import AnnotationSourceDialog
+        video = (self.directory / "never_opened.mp4").resolve()
+        video.write_bytes(b"video content")
+        dialog = AnnotationSourceDialog(video)
+        self.assertIn("Start empty (no saved work", dialog.saved_work_label.text())
+        self.assertTrue(dialog.file_choice.isHidden())
+        self.assertIn("Load annotations from file", dialog.load_file_toggle.text())
+        dialog.path_input.setText(str(self.directory / "other.json"))
+        self.assertIsNone(dialog.annotation_path())
+        dialog.load_file_toggle.click()
+        self.assertFalse(dialog.file_choice.isHidden())
+        self.assertEqual(dialog.annotation_path(), self.directory / "other.json")
+        dialog.load_file_toggle.click()
+        self.assertIsNone(dialog.annotation_path())
+        dialog.deleteLater()
+        saved = AnnotationStore(video).annotation_path_for_video_name(video.name)
+        saved.write_text(json.dumps({"intervals": [{}, {}, {}]}), encoding="utf-8")
+        dialog = AnnotationSourceDialog(video)
+        self.assertIn("Saved work found: 3 intervals", dialog.saved_work_label.text())
+        self.assertTrue(dialog.file_choice.isHidden())
+        self.assertIn("Load other annotations", dialog.load_file_toggle.text())
+        dialog.deleteLater()
+        saved.write_text("{broken", encoding="utf-8")
+        dialog = AnnotationSourceDialog(video)
+        self.assertIn("Saved work found", dialog.saved_work_label.text())
+        dialog.deleteLater()
+
     def test_playlist_close_and_view_toggle_preserve_selection(self):
         playlist = self.window.workspace.playlist_panel
         playlist.close_button.click()
