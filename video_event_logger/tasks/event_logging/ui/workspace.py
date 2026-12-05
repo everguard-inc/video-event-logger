@@ -1,7 +1,8 @@
 from typing import Dict, List, Optional
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QLabel, QSplitter, QVBoxLayout, QWidget
+from PySide6.QtCore import QRectF, Qt
+from PySide6.QtGui import QPainter
+from PySide6.QtWidgets import QLabel, QSplitter, QSplitterHandle, QVBoxLayout, QWidget
 
 from video_event_logger.models.interval import Interval
 from video_event_logger.tasks.event_logging.ui.intervals_panel import IntervalsPanel
@@ -9,6 +10,55 @@ from video_event_logger.tasks.event_logging.ui.metadata_panel import MetadataPan
 from video_event_logger.tasks.event_logging.ui.player_panel import PlayerPanel
 from video_event_logger.tasks.event_logging.ui.playlist_panel import PlaylistPanel
 from video_event_logger.tasks.event_logging.ui.playlist_overlay import PlaylistOverlay
+
+
+class GripSplitterHandle(QSplitterHandle):
+    """Splitter handle with a visible grip, so the video / interval list border can be found."""
+    GRIP_LENGTH = 56
+    GRIP_THICKNESS = 4
+
+    def __init__(self, orientation, parent):
+        super().__init__(orientation, parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+        self.hovered = False
+        if orientation == Qt.Orientation.Vertical:
+            self.setToolTip("Drag to resize the video and the interval list")
+
+    def enterEvent(self, event):
+        self.hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self.hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, event):
+        if self.width() <= 0 or self.height() <= 0:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        palette = self.palette()
+        color = palette.highlight().color() if self.hovered else palette.mid().color()
+        if self.hovered:
+            line = palette.highlight().color()
+            line.setAlpha(70)
+            painter.fillRect(self.rect(), line)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(color)
+        if self.orientation() == Qt.Orientation.Vertical:
+            thickness = min(self.GRIP_THICKNESS, self.height())
+            grip = QRectF((self.width() - self.GRIP_LENGTH) / 2, (self.height() - thickness) / 2, self.GRIP_LENGTH, thickness)
+        else:
+            thickness = min(self.GRIP_THICKNESS, self.width())
+            grip = QRectF((self.width() - thickness) / 2, (self.height() - self.GRIP_LENGTH) / 2, thickness, self.GRIP_LENGTH)
+        painter.drawRoundedRect(grip, thickness / 2, thickness / 2)
+
+
+class GripSplitter(QSplitter):
+    def createHandle(self):
+        return GripSplitterHandle(self.orientation(), self)
 
 
 class EventLoggingWorkspace(QWidget):
@@ -30,7 +80,7 @@ class EventLoggingWorkspace(QWidget):
         self.player_panel.event_type_slot.addWidget(self.metadata_panel.event_type_input)
         self.player_panel.event_type_slot.addWidget(self.metadata_panel.event_type_lamp)
 
-        self.main_splitter = QSplitter(Qt.Orientation.Vertical)
+        self.main_splitter = GripSplitter(Qt.Orientation.Vertical)
         self.main_splitter.addWidget(self.player_panel)
         self.main_splitter.addWidget(self.intervals_panel)
         self.main_splitter.setStretchFactor(0, 5)
