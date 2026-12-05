@@ -1,3 +1,4 @@
+import math
 import os
 import sys
 from ctypes.util import find_library
@@ -111,6 +112,12 @@ else:
 
 
 class VideoPlayer(QWidget):
+    # With some decoders/outputs (e.g. NVIDIA VDPAU + OpenGL) a seek while paused updates
+    # VLC's position but not the picture. VLC's next_frame() shows the frame the seek
+    # landed on, but only once the seek has finished decoding; 0.5 s covers a 2 s GOP of
+    # 2880x1620 HEVC on a GTX/RTX laptop (0.25 s was not enough).
+    PAUSED_SEEK_SHOW_DELAY_MS = 500
+
     fullscreen_toggle_requested = Signal()
     fullscreen_seek_previewed = Signal(float)
     fullscreen_seek_requested = Signal(float)
@@ -122,6 +129,14 @@ class VideoPlayer(QWidget):
         self.current_path = None  # type: Optional[Path]
         self.last_error = None  # type: Optional[str]
         self.rotation_degrees = 0
+        # Index of the frame on screen after our own frame steps. VLC's get_time() is not
+        # reliable after next_frame() or a paused seek, so frame steps count frames here.
+        self._frame_index = None  # type: Optional[int]
+        self._paused_seek_shown = True
+        self._show_paused_seek_timer = QTimer(self)
+        self._show_paused_seek_timer.setSingleShot(True)
+        self._show_paused_seek_timer.setInterval(self.PAUSED_SEEK_SHOW_DELAY_MS)
+        self._show_paused_seek_timer.timeout.connect(self._show_paused_seek)
 
         self.video_surface = QWidget(self)
         self.video_surface.setAttribute(Qt.WidgetAttribute.WA_NativeWindow, True)
@@ -254,6 +269,7 @@ class VideoPlayer(QWidget):
         finally:
             media.release()
         self._attach_video_surface()
+        self._forget_frame_position()
         self.current_path = path
         self.last_error = None
         self.video_surface.setToolTip("")
@@ -267,6 +283,7 @@ class VideoPlayer(QWidget):
         else:
             if self.is_ended() or self.is_at_end():
                 self.restart()
+            self._forget_frame_position()
             self.media_player.play()
 
     def pause(self) -> None:
@@ -281,6 +298,7 @@ class VideoPlayer(QWidget):
         if self.is_available():
             if self.is_ended() or self.is_at_end():
                 self.restart()
+            self._forget_frame_position()
             self.media_player.play()
 
     def is_playing(self) -> bool:
@@ -296,6 +314,7 @@ class VideoPlayer(QWidget):
     def restart(self) -> None:
         if not self.is_available():
             return
+        self._forget_frame_position()
         self.media_player.stop()
         self.media_player.set_time(0)
 
@@ -317,11 +336,14 @@ class VideoPlayer(QWidget):
 
     def set_time_seconds(self, seconds: float) -> None:
         if self.is_available():
-            self.media_player.set_time(int(max(0.0, seconds) * 1000))
+            self._frame_index = None
+            self._seek_milliseconds(max(0.0, seconds) * 1000)
 
     def get_time_seconds(self) -> float:
         if not self.is_available():
             return 0.0
+        if self._frame_index is not None and not self.media_player.is_playing():
+            return self._frame_index * self.get_frame_duration_seconds()
         milliseconds = self.media_player.get_time()
         if milliseconds < 0:
             return 0.0
@@ -344,16 +366,74 @@ class VideoPlayer(QWidget):
     def step_forward_frame(self) -> bool:
         if not self.is_available():
             return False
+        index = self._current_frame_index()
         self.pause()
-        self.seek_relative(self.get_frame_duration_seconds())
+        last = self._last_frame_index()
+        if last is not None and index >= last:
+            return True
+        if self._paused_seek_shown:
+            # next_frame() decodes exactly one frame; a seek of +1/fps can repeat or skip one.
+            self._show_paused_seek_timer.stop()
+            self.media_player.next_frame()
+            self._frame_index = index + 1
+        else:
+            # The previous seek is not on screen yet, so next_frame() would only reveal it.
+            self._seek_to_frame(index + 1)
         return True
 
     def step_backward_frame(self) -> bool:
         if not self.is_available():
             return False
+        index = self._current_frame_index()
         self.pause()
-        self.seek_relative(-self.get_frame_duration_seconds())
+        if index > 0:
+            # VLC has no previous-frame call: seek into the previous frame and show it.
+            self._seek_to_frame(index - 1)
         return True
+
+    def _seek_to_frame(self, index: int) -> None:
+        # A paused seek shows the first frame at or after the target, so aim inside the gap
+        # before the frame instead of at its exact (rounded) timestamp.
+        self._seek_milliseconds((index - 0.5) * self.get_frame_duration_seconds() * 1000, paused=True)
+        self._frame_index = index
+
+    def _seek_milliseconds(self, milliseconds: float, paused: Optional[bool] = None) -> None:
+        self.media_player.set_time(int(max(0.0, milliseconds)))
+        if paused is None:
+            paused = self._is_paused()
+        if paused:
+            self._paused_seek_shown = False
+            self._show_paused_seek_timer.start()
+
+    def _show_paused_seek(self) -> None:
+        if self._paused_seek_shown or not self.is_available() or not self._is_paused():
+            return
+        if self._frame_index is None:
+            # next_frame() moves VLC's clock; remember the frame the seek landed on first.
+            self._frame_index = self._current_frame_index()
+        self.media_player.next_frame()
+        self._paused_seek_shown = True
+
+    def _forget_frame_position(self) -> None:
+        self._frame_index = None
+        self._paused_seek_shown = True
+        self._show_paused_seek_timer.stop()
+
+    def _is_paused(self) -> bool:
+        return vlc is not None and self.media_player.get_state() == vlc.State.Paused
+
+    def _current_frame_index(self) -> int:
+        if self._frame_index is not None:
+            return self._frame_index
+        milliseconds = max(0, self.media_player.get_time())
+        # A seek to t shows the first frame starting at or after t.
+        return max(0, math.ceil(milliseconds / 1000.0 / self.get_frame_duration_seconds() - 0.01))
+
+    def _last_frame_index(self) -> Optional[int]:
+        duration = self.get_duration_seconds()
+        if duration is None:
+            return None
+        return max(0, int(duration / self.get_frame_duration_seconds()) - 1)
 
     def get_frame_duration_seconds(self) -> float:
         fps = self.get_fps()
